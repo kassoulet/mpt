@@ -1,0 +1,275 @@
+//! Per-voice sample playback state: loop-aware reads, pitch stepping, ramps.
+
+use alloc::vec::Vec;
+use openmodplug_core::{LoopMode, Sample, SampleData};
+use openmodplug_dsp::{Ramp, SampleSource};
+
+/// Render-ready mirror of a [`Sample`]: `f32` frames plus the tuning and loop
+/// data a voice needs, so mixing never touches the module AST.
+pub(crate) struct SampleFrames {
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+    pub stereo: bool,
+    pub c5_speed: f64,
+    pub relative_note: f64,
+    pub finetune: f64,
+    pub loop_start: u32,
+    pub loop_end: u32,
+    pub loop_mode: Option<LoopMode>,
+    pub volume: f32,
+    pub pan: Option<u8>,
+}
+
+impl SampleFrames {
+    pub fn from_sample(sample: &Sample) -> Self {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let stereo = match &sample.data {
+            SampleData::Mono8(d) => {
+                left.extend(d.iter().map(|&x| x as f32 / 128.0));
+                false
+            }
+            SampleData::Mono16(d) => {
+                left.extend(d.iter().map(|&x| x as f32 / 32768.0));
+                false
+            }
+            SampleData::Stereo8(d) => {
+                left.extend(d.iter().map(|x| x[0] as f32 / 128.0));
+                right.extend(d.iter().map(|x| x[1] as f32 / 128.0));
+                true
+            }
+            SampleData::Stereo16(d) => {
+                left.extend(d.iter().map(|x| x[0] as f32 / 32768.0));
+                right.extend(d.iter().map(|x| x[1] as f32 / 32768.0));
+                true
+            }
+        };
+
+        let len = left.len() as u32;
+        let mut loop_start = 0;
+        let mut loop_end = 0;
+        let mut loop_mode = None;
+        if let Some(l) = sample.loop_info {
+            let start = l.start.min(len);
+            let end = l.end.min(len);
+            if end > start {
+                loop_start = start;
+                loop_end = end;
+                loop_mode = Some(l.mode);
+            }
+        }
+
+        Self {
+            left,
+            right,
+            stereo,
+            c5_speed: if sample.c5_speed == 0 {
+                8363.0
+            } else {
+                sample.c5_speed as f64
+            },
+            relative_note: sample.relative_note as f64,
+            finetune: sample.finetune as f64 / 128.0,
+            loop_start,
+            loop_end,
+            loop_mode,
+            volume: (sample.default_volume.min(64) as f32 / 64.0)
+                * (sample.global_volume.min(64) as f32 / 64.0),
+            pan: sample.default_pan,
+        }
+    }
+}
+
+/// A single physical voice. `pos` is in frames and always wrapped into the
+/// loop (or left to run off the end for one-shots) by [`Voice::advance`].
+pub(crate) struct Voice {
+    pub active: bool,
+    pub sample: usize,
+    pub pos: f64,
+    pub step: f64,
+    pub len: u32,
+    pub c5_speed: f64,
+    pub loop_start: u32,
+    pub loop_end: u32,
+    pub loop_mode: Option<LoopMode>,
+    pub gain: f32,
+    pub volume: Ramp,
+    pub pan: Ramp,
+}
+
+impl Voice {
+    pub fn new() -> Self {
+        Self {
+            active: false,
+            sample: 0,
+            pos: 0.0,
+            step: 0.0,
+            len: 0,
+            c5_speed: 8363.0,
+            loop_start: 0,
+            loop_end: 0,
+            loop_mode: None,
+            gain: 1.0,
+            volume: Ramp::new(0.0),
+            pan: Ramp::new(0.5),
+        }
+    }
+
+    /// Starts a new note at `semis` semitones above the sample's C-5 rate.
+    /// Volume ramps up from silence; the caller sets the target afterwards.
+    pub fn start(
+        &mut self,
+        sample: usize,
+        meta: &SampleFrames,
+        semis: f64,
+        offset: u32,
+        rate: f64,
+        gain_scale: f32,
+    ) {
+        self.sample = sample;
+        self.len = meta.left.len() as u32;
+        self.c5_speed = meta.c5_speed;
+        self.loop_start = meta.loop_start;
+        self.loop_end = meta.loop_end;
+        self.loop_mode = meta.loop_mode;
+        self.gain = meta.volume * gain_scale;
+        self.pos = offset as f64;
+        self.active = self.len > 0 && self.pos < self.len as f64;
+        self.step = meta.c5_speed * libm::exp2(semis / 12.0) / rate;
+        self.volume.reset(0.0);
+    }
+
+    pub fn release(&mut self, frames: u32) {
+        self.volume.set(0.0, frames);
+    }
+
+    pub fn retrigger(&mut self) {
+        self.pos = 0.0;
+        self.volume.reset(0.0);
+    }
+
+    /// Advances the read position by one output frame and deactivates
+    /// one-shots that ran past their end.
+    pub fn advance(&mut self) {
+        self.pos += self.step;
+        match self.loop_mode {
+            Some(LoopMode::Forward) if self.loop_end > self.loop_start => {
+                let start = self.loop_start as f64;
+                let len = self.loop_end as f64 - start;
+                if self.pos >= self.loop_end as f64 {
+                    self.pos = start + (self.pos - start) % len;
+                }
+            }
+            Some(LoopMode::PingPong) if self.loop_end > self.loop_start + 1 => {
+                let start = self.loop_start as f64;
+                let len = self.loop_end as f64 - start;
+                if self.pos >= self.loop_end as f64 {
+                    self.pos = start + (self.pos - start) % (2.0 * len - 2.0);
+                }
+            }
+            _ => {
+                if self.pos >= self.len as f64 {
+                    self.active = false;
+                }
+            }
+        }
+    }
+}
+
+/// Loop-aware read view over one channel of a sample.
+pub(crate) struct Reader<'a> {
+    pub data: &'a [f32],
+    pub start: u32,
+    pub end: u32,
+    pub mode: Option<LoopMode>,
+}
+
+impl SampleSource for Reader<'_> {
+    fn sample(&self, index: i64) -> f32 {
+        let len = self.data.len() as i64;
+        if index < 0 || len == 0 {
+            return 0.0;
+        }
+        let i = match self.mode {
+            Some(LoopMode::Forward) if self.end > self.start => {
+                let start = self.start as i64;
+                if index < start {
+                    index
+                } else {
+                    start + (index - start) % (self.end as i64 - start)
+                }
+            }
+            Some(LoopMode::PingPong) if self.end > self.start + 1 => {
+                let start = self.start as i64;
+                let l = self.end as i64 - start;
+                if index < start {
+                    index
+                } else {
+                    let period = 2 * l - 2;
+                    let k = (index - start) % period;
+                    if k < l {
+                        start + k
+                    } else {
+                        start + period - k
+                    }
+                }
+            }
+            _ => index,
+        };
+        if i < 0 || i >= len {
+            0.0
+        } else {
+            self.data[i as usize]
+        }
+    }
+}
+
+/// Linear pan law, then blended towards mono by `separation` (0 = mono,
+/// 1 = full stereo).
+pub(crate) fn pan_gains(vol: f32, pan: f32, separation: f32) -> (f32, f32) {
+    let pan = pan.clamp(0.0, 1.0);
+    let left = vol * (1.0 - pan);
+    let right = vol * pan;
+    let mid = (left + right) * 0.5;
+    (
+        mid + (left - mid) * separation,
+        mid + (right - mid) * separation,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::{vec, vec::Vec};
+
+    fn read(reader: &Reader, count: usize) -> Vec<f32> {
+        (0..count as i64).map(|i| reader.sample(i)).collect()
+    }
+
+    #[test]
+    fn forward_loop_wraps_to_the_loop_start() {
+        let data = [0.0, 1.0, 2.0, 3.0];
+        let reader = Reader {
+            data: &data,
+            start: 1,
+            end: 4,
+            mode: Some(LoopMode::Forward),
+        };
+        assert_eq!(read(&reader, 6), vec![0.0, 1.0, 2.0, 3.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn ping_pong_loop_reflects() {
+        let data = [0.0, 1.0, 2.0, 3.0];
+        let reader = Reader {
+            data: &data,
+            start: 0,
+            end: 4,
+            mode: Some(LoopMode::PingPong),
+        };
+        assert_eq!(
+            read(&reader, 8),
+            vec![0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0, 1.0]
+        );
+    }
+}

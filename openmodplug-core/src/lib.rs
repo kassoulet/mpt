@@ -1,0 +1,388 @@
+//! Owned, inspectable module AST for MOD / S3M / XM / IT.
+//!
+//! The crate is `no_std` (it only needs `alloc`). Nothing here interprets
+//! playback: `EffectCommand` and `VolumeCommand` are raw `(op, param)` pairs
+//! whose canonical opcodes are documented in [`effect`] and [`volume`].
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::{string::String, vec::Vec};
+
+/// Top-level representation of a parsed or constructed tracker module.
+#[derive(Debug, Clone)]
+pub struct Module {
+    pub title: String,
+    pub message: String,
+    pub format: ModuleFormat,
+    pub quirks: PlaybackQuirks,
+    pub initial_speed: u16,
+    pub initial_tempo: u16,
+    pub global_volume: u8,      // 0..=128
+    pub mix_volume: u8,         // 0..=128
+    pub panning_separation: u8, // 0..=128
+    pub linear_slides: bool,
+    pub channel_settings: Vec<ChannelSetting>,
+    pub orders: Vec<OrderEntry>,
+    pub patterns: Vec<Pattern>,
+    pub instruments: Vec<Instrument>,
+    pub samples: Vec<Sample>,
+}
+
+impl Default for Module {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            message: String::new(),
+            format: ModuleFormat::Mod,
+            quirks: PlaybackQuirks::default(),
+            initial_speed: 6,
+            initial_tempo: 125,
+            global_volume: 128,
+            mix_volume: 128,
+            panning_separation: 128,
+            linear_slides: false,
+            channel_settings: Vec::new(),
+            orders: Vec::new(),
+            patterns: Vec::new(),
+            instruments: Vec::new(),
+            samples: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleFormat {
+    Mod,
+    S3m,
+    Xm,
+    It,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlaybackQuirks {
+    pub ft2_pattern_loop_bug: bool,
+    pub ft2_arpeggio_lut_wrap: bool,
+    pub s3m_shared_effect_memory: bool,
+    pub it_old_effects: bool,
+    pub it_compatible_gxx: bool,
+    pub pt_swap_on_loop: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelSetting {
+    pub initial_pan: u8,    // 0..=255 (128 = center)
+    pub initial_volume: u8, // 0..=64
+    pub muted: bool,
+    pub surround: bool,
+}
+
+impl Default for ChannelSetting {
+    fn default() -> Self {
+        Self {
+            initial_pan: 128,
+            initial_volume: 64,
+            muted: false,
+            surround: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderEntry {
+    Pattern(u16),
+    Skip, // +++ (IT/S3M marker)
+    End,  // --- (end of song)
+}
+
+// ---------------------------------------------------------------------------
+// Patterns
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    pub rows: u16,
+    pub channels: u16,
+    /// Row-major storage: index = row * channels + channel
+    pub cells: Vec<Cell>,
+}
+
+impl Pattern {
+    /// Allocates a blank pattern of `rows * channels` empty cells.
+    pub fn new(rows: u16, channels: u16) -> Self {
+        Self {
+            rows,
+            channels,
+            cells: alloc::vec![Cell::default(); rows as usize * channels as usize],
+        }
+    }
+
+    #[inline]
+    pub fn cell(&self, row: u16, channel: u16) -> Option<&Cell> {
+        let idx = (row as usize) * (self.channels as usize) + (channel as usize);
+        self.cells.get(idx)
+    }
+
+    #[inline]
+    pub fn cell_mut(&mut self, row: u16, channel: u16) -> Option<&mut Cell> {
+        let idx = (row as usize) * (self.channels as usize) + (channel as usize);
+        self.cells.get_mut(idx)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cell {
+    pub note: Note,
+    pub instrument: u8, // 0 = none, 1..=255 = 1-based index
+    pub volume_cmd: VolumeCommand,
+    pub effect: EffectCommand,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Note {
+    #[default]
+    None,
+    /// MIDI-style note number: 0 = C-0, 60 = C-5, max 119 = B-9
+    Pitch(u8),
+    KeyOff,   // === (XM / IT)
+    NoteCut,  // ^^^ (IT / S3M)
+    NoteFade, // ~~~ (IT)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VolumeCommand {
+    pub op: u8,
+    pub param: u8,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EffectCommand {
+    pub op: u8,
+    pub param: u8,
+}
+
+// ---------------------------------------------------------------------------
+// Instruments & envelopes
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct Instrument {
+    pub name: String,
+    pub fadeout: u16,
+    pub global_volume: u8, // 0..=128
+    pub default_pan: Option<u8>,
+    pub nna: NewNoteAction,
+    pub dct: DuplicateCheckType,
+    pub dca: DuplicateCheckAction,
+    pub pitch_pan_separation: i8,
+    pub pitch_pan_center: u8,
+    pub filter_cutoff: Option<u8>,    // 0..=127
+    pub filter_resonance: Option<u8>, // 0..=127
+    /// Maps note index (0..120) -> (transposed_note, 1-based sample_index)
+    pub note_sample_map: [(u8, u16); 120],
+    pub volume_envelope: Envelope,
+    pub panning_envelope: Envelope,
+    pub pitch_envelope: Envelope,
+    pub autovibrato: AutoVibrato,
+}
+
+impl Default for Instrument {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            fadeout: 0,
+            global_volume: 128,
+            default_pan: None,
+            nna: NewNoteAction::default(),
+            dct: DuplicateCheckType::default(),
+            dca: DuplicateCheckAction::default(),
+            pitch_pan_separation: 0,
+            pitch_pan_center: 128,
+            filter_cutoff: None,
+            filter_resonance: None,
+            note_sample_map: [(0, 0); 120],
+            volume_envelope: Envelope::default(),
+            panning_envelope: Envelope::default(),
+            pitch_envelope: Envelope::default(),
+            autovibrato: AutoVibrato::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Envelope {
+    pub enabled: bool,
+    pub carry: bool,
+    pub is_filter: bool, // True when pitch envelope acts as IT filter cutoff envelope
+    pub nodes: Vec<EnvelopeNode>,
+    pub loop_range: Option<(u8, u8)>,
+    pub sustain_range: Option<(u8, u8)>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EnvelopeNode {
+    pub tick: u16,
+    pub value: i16, // 0..=64 for volume, -32..=32 for pan/pitch
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NewNoteAction {
+    #[default]
+    Cut,
+    Continue,
+    NoteOff,
+    NoteFade,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DuplicateCheckType {
+    #[default]
+    Off,
+    Note,
+    Sample,
+    Instrument,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DuplicateCheckAction {
+    #[default]
+    Cut,
+    NoteOff,
+    NoteFade,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AutoVibrato {
+    pub waveform: u8,
+    pub sweep: u8,
+    pub depth: u8,
+    pub rate: u8,
+}
+
+// ---------------------------------------------------------------------------
+// Samples
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct Sample {
+    pub name: String,
+    pub filename: String,
+    pub default_volume: u8, // 0..=64
+    pub global_volume: u8,  // 0..=64
+    pub default_pan: Option<u8>,
+    pub c5_speed: u32,     // Base sample rate at C-5 (e.g., 8363 Hz)
+    pub relative_note: i8, // XM semitone transpose
+    pub finetune: i8,      // XM finetune (-128..=127)
+    pub loop_info: Option<SampleLoop>,
+    pub sustain_loop: Option<SampleLoop>,
+    pub data: SampleData,
+}
+
+impl Default for Sample {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            filename: String::new(),
+            default_volume: 64,
+            global_volume: 64,
+            default_pan: None,
+            c5_speed: 8363,
+            relative_note: 0,
+            finetune: 0,
+            loop_info: None,
+            sustain_loop: None,
+            data: SampleData::Mono8(Vec::new()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SampleLoop {
+    pub start: u32, // Frame index
+    pub end: u32,   // Exclusive frame index
+    pub mode: LoopMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopMode {
+    Forward,
+    PingPong,
+}
+
+/// Owned, uncompressed sample frames ready for direct inspection, editing, or resampling.
+#[derive(Debug, Clone)]
+pub enum SampleData {
+    Mono8(Vec<i8>),
+    Mono16(Vec<i16>),
+    Stereo8(Vec<[i8; 2]>),
+    Stereo16(Vec<[i16; 2]>),
+}
+
+impl SampleData {
+    /// Number of frames (a stereo frame counts once).
+    pub fn frame_count(&self) -> usize {
+        match self {
+            SampleData::Mono8(v) => v.len(),
+            SampleData::Mono16(v) => v.len(),
+            SampleData::Stereo8(v) => v.len(),
+            SampleData::Stereo16(v) => v.len(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical effect opcodes
+// ---------------------------------------------------------------------------
+
+/// Canonical effect opcodes stored in [`EffectCommand::op`].
+///
+/// `0x00..=0x0F` follow MOD / XM letter semantics, so those two formats can
+/// store their effect letter directly. S3M and IT parsers must remap their
+/// letter codes onto this table (IT `Axx` speed becomes [`SPEED_TEMPO`](effect::SPEED_TEMPO),
+/// `Sxx` becomes [`SPECIAL`](effect::SPECIAL), and so on).
+/// [`PATTERN_BREAK`](effect::PATTERN_BREAK) takes a binary-coded-decimal row
+/// like MOD/XM `Dxx`; IT `Cxx` is hexadecimal and must be converted by the
+/// parser.
+pub mod effect {
+    pub const ARPEGGIO: u8 = 0x0;
+    pub const PORTA_UP: u8 = 0x1;
+    pub const PORTA_DOWN: u8 = 0x2;
+    pub const TONE_PORTA: u8 = 0x3;
+    pub const VIBRATO: u8 = 0x4;
+    pub const TONE_PORTA_VOL_SLIDE: u8 = 0x5;
+    pub const VIBRATO_VOL_SLIDE: u8 = 0x6;
+    pub const TREMOLO: u8 = 0x7;
+    pub const SET_PAN: u8 = 0x8;
+    pub const SAMPLE_OFFSET: u8 = 0x9;
+    pub const VOLUME_SLIDE: u8 = 0xA;
+    pub const POSITION_JUMP: u8 = 0xB;
+    pub const SET_VOLUME: u8 = 0xC;
+    pub const PATTERN_BREAK: u8 = 0xD;
+    /// `E1x` fine porta up, `E2x` fine porta down, `E5x` finetune,
+    /// `E6x` pattern loop, `E8x` pan, `E9x` retrigger, `EAx`/`EBx` fine
+    /// volume slide, `ECx` note cut, `EDx` note delay, `EEx` pattern delay.
+    pub const SPECIAL: u8 = 0xE;
+    /// `Fxx`: `xx < 0x20` sets speed, otherwise tempo.
+    pub const SPEED_TEMPO: u8 = 0xF;
+}
+
+/// Canonical opcodes stored in [`VolumeCommand::op`] (XM volume column).
+///
+/// Parsers normalise the value: `SET_VOLUME` carries 0..=64, `SET_PAN`
+/// carries 0..=255, slides carry 0..=15.
+pub mod volume {
+    pub const NONE: u8 = 0x00;
+    pub const SET_VOLUME: u8 = 0x10;
+    pub const VOLUME_SLIDE_DOWN: u8 = 0x20;
+    pub const VOLUME_SLIDE_UP: u8 = 0x30;
+    pub const FINE_VOLUME_SLIDE_DOWN: u8 = 0x40;
+    pub const FINE_VOLUME_SLIDE_UP: u8 = 0x50;
+    pub const VIBRATO_SPEED: u8 = 0x60;
+    pub const VIBRATO_DEPTH: u8 = 0x70;
+    pub const SET_PAN: u8 = 0x80;
+    pub const PAN_SLIDE_LEFT: u8 = 0x90;
+    pub const PAN_SLIDE_RIGHT: u8 = 0xA0;
+    pub const TONE_PORTA: u8 = 0xB0;
+}

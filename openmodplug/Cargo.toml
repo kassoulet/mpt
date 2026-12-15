@@ -1,0 +1,11 @@
+[package]
+name = "openmodplug"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tick-accurate tracker playback engine"
+
+[dependencies]
+openmodplug-core = { path = "../openmodplug-core" }
+openmodplug-dsp = { path = "../openmodplug-dsp" }
+libm = "0.2"

@@ -1,0 +1,9 @@
+[package]
+name = "openmodplug-dsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "no_std resampling and ramping primitives for openmodplug"
+
+[dependencies]
+libm = "0.2"

@@ -1,0 +1,8 @@
+[package]
+name = "openmodplug-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "no_std tracker module AST shared by the openmodplug crates"
+
+[dependencies]
