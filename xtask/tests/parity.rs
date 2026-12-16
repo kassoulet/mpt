@@ -35,11 +35,12 @@ fn renders_match_libopenmpt() {
         compared += 1;
         if !report.passed() {
             failures.push(format!(
-                "{name}: corr {:.3}, nrmse {:.3}, {:.2}s vs {:.2}s, balance {:.3}",
+                "{name}: corr {:.3}, nrmse {:.3}, {:.2}s vs {:.2}s, gain {:.2} dB, balance {:.3}",
                 report.envelope_corr,
                 report.envelope_nrmse,
                 report.duration_seconds(),
                 report.reference_seconds(),
+                report.gain_db,
                 report.balance_delta,
             ));
         }

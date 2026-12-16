@@ -34,7 +34,8 @@ cargo run -p xtask --release -- --html target/report/index.html
 
 CI runs the same comparison on every push to `main` and publishes the table
 to GitHub Pages. A module passes with envelope correlation ≥ 0.90, NRMSE
-≤ 0.50, duration within 0.15 s and stereo balance within 0.25.
+≤ 0.50, duration within 0.15 s, level within 2 dB and stereo balance within
+0.25. The level check uses the same channel-count pre-amp as libopenmpt.
 
 Requires `libopenmpt-dev` and `pkg-config`; without them the parity tests are
 skipped and the rest of the suite still runs.

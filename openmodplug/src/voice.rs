@@ -98,6 +98,7 @@ impl SampleFrames {
 /// loop (or left to run off the end for one-shots) by [`Voice::advance`].
 pub(crate) struct Voice {
     pub active: bool,
+    pub released: bool,
     pub sample: usize,
     pub pos: f64,
     pub step: f64,
@@ -112,10 +113,18 @@ pub(crate) struct Voice {
     pub pan: Ramp,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VoiceEvent {
+    None,
+    LoopEnd,
+    SampleEnd,
+}
+
 impl Voice {
     pub fn new() -> Self {
         Self {
             active: false,
+            released: false,
             sample: 0,
             pos: 0.0,
             step: 0.0,
@@ -152,16 +161,20 @@ impl Voice {
         self.gain = meta.volume * gain_scale;
         self.pos = offset as f64;
         self.active = self.len > 0 && self.pos < self.len as f64;
+        self.released = false;
         self.step = meta.c5_speed * libm::exp2(semis / 12.0) / rate;
         self.volume.reset(0.0);
     }
 
     pub fn release(&mut self, frames: u32) {
+        self.released = true;
         self.volume.set(0.0, frames);
     }
 
     pub fn retrigger(&mut self) {
         self.pos = 0.0;
+        self.active = self.len > 0;
+        self.released = false;
         if self.one_shot_loop_end.is_some() {
             self.loop_end = self.len;
         }
@@ -169,8 +182,9 @@ impl Voice {
     }
 
     /// Advances the read position by one output frame and deactivates
-    /// one-shots that ran past their end.
-    pub fn advance(&mut self) {
+    /// one-shots that ran past their end. Reports loop wraps and sample
+    /// ends so the player can apply ProTracker sample swaps.
+    pub fn advance(&mut self) -> VoiceEvent {
         self.pos += self.step;
         match self.loop_mode {
             Some(LoopMode::Forward) if self.loop_end > self.loop_start => {
@@ -187,6 +201,7 @@ impl Voice {
                     if self.pos >= self.loop_end as f64 {
                         self.pos = start + (self.pos - start) % len;
                     }
+                    return VoiceEvent::LoopEnd;
                 }
             }
             Some(LoopMode::PingPong) if self.loop_end > self.loop_start + 1 => {
@@ -194,14 +209,17 @@ impl Voice {
                 let len = self.loop_end as f64 - start;
                 if self.pos >= self.loop_end as f64 {
                     self.pos = start + (self.pos - start) % (2.0 * len - 2.0);
+                    return VoiceEvent::LoopEnd;
                 }
             }
             _ => {
                 if self.pos >= self.len as f64 {
                     self.active = false;
+                    return VoiceEvent::SampleEnd;
                 }
             }
         }
+        VoiceEvent::None
     }
 }
 
@@ -256,7 +274,8 @@ impl SampleSource for Reader<'_> {
 /// Linear pan law, then blended towards mono by `separation` (0 = mono,
 /// 1 = full stereo).
 pub(crate) fn pan_gains(vol: f32, pan: f32, separation: f32) -> (f32, f32) {
-    let pan = pan.clamp(0.0, 1.0);
+    // OpenMPT panning runs from 0 to 256, so 128 is exactly centre.
+    let pan = (pan * 255.0 / 256.0).clamp(0.0, 1.0);
     let left = vol * (1.0 - pan);
     let right = vol * pan;
     let mid = (left + right) * 0.5;

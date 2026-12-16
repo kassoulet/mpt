@@ -72,6 +72,11 @@ pub struct PlaybackQuirks {
     /// ProTracker one-shot loops: a sample whose loop starts at 0 loops the
     /// whole sample instead of just the header's loop length.
     pub mod_one_shot_loops: bool,
+    /// ProTracker 1/2 playback mode (M.K./M!K!/PATT, Amiga notes only, no
+    /// zero-length sample loop in the file).
+    pub mod_pt_mode: bool,
+    /// ProTracker ignores 8xx / E8x panning commands (used as sync markers).
+    pub mod_ignore_panning: bool,
 }
 
 #[derive(Debug, Clone, Copy)]

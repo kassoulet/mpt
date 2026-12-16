@@ -58,7 +58,11 @@ impl Report {
             && self.envelope_nrmse <= 0.50
             && self.duration_ok()
             && self.balance_delta.abs() <= 0.25
+            && self.gain_db.abs() <= Self::MAX_GAIN_DB
     }
+
+    /// Allowed absolute level difference from libopenmpt, in dB.
+    pub const MAX_GAIN_DB: f32 = 2.0;
 }
 
 #[derive(Debug)]

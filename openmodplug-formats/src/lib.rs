@@ -8,7 +8,7 @@
 
 extern crate alloc;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use openmodplug_core::{
     Cell, ChannelSetting, LoopMode, Module, ModuleFormat, Note, OrderEntry, Pattern,
     PlaybackQuirks, Sample, SampleData, SampleLoop,
@@ -136,6 +136,7 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
     let title = text(&data[..20]);
     let mut samples = Vec::with_capacity(layout.sample_count);
     let mut sample_bytes = Vec::with_capacity(layout.sample_count);
+    let mut has_rep_len0 = false;
     for i in 0..layout.sample_count {
         let header = 20 + i * 30;
         let length = read_u16(data, header + 22)? as usize * 2;
@@ -149,6 +150,9 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
         let volume = data[header + 25].min(64);
         let loop_start = read_u16(data, header + 26)? as usize * 2;
         let loop_len = read_u16(data, header + 28)? as usize * 2;
+        if length > 0 && loop_len == 0 {
+            has_rep_len0 = true;
+        }
         let loop_info = (loop_len > 2).then(|| SampleLoop {
             start: loop_start as u32,
             end: (loop_start + loop_len) as u32,
@@ -203,10 +207,16 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
         return Err(FormatError::TooShort);
     }
 
+    // OpenMPT's MOD heuristics for ProTracker playback quirks.
+    let mut only_amiga_notes = true;
+    let mut max_panning: u8 = 0;
+    let mut swap_detected = false;
     let mut patterns = Vec::with_capacity(pattern_count);
     for p in 0..pattern_count {
         let base = layout.pattern_offset + p * pattern_size;
         let mut cells = Vec::with_capacity(64 * layout.channels as usize);
+        let mut last_instrument = vec![0u8; layout.channels as usize];
+        let mut swaps_without_note = vec![0u8; layout.channels as usize];
         for row in 0..64 {
             for ch in 0..layout.channels as usize {
                 let cell = base + (row * layout.channels as usize + ch) * 4;
@@ -215,6 +225,27 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
                 let sample = (bytes[0] & 0xF0) | (bytes[2] >> 4);
                 let effect = bytes[2] & 0x0F;
                 let param = bytes[3];
+                if period != 0 && !(113..=856).contains(&period) {
+                    only_amiga_notes = false;
+                }
+                if effect == 0x08 {
+                    max_panning = max_panning.max(param);
+                } else if effect == 0x0E && (param & 0xF0) == 0x80 {
+                    max_panning = max_panning.max((param & 0x0F) << 4);
+                }
+                if period == 0 && sample != 0 {
+                    if last_instrument[ch] != 0 && last_instrument[ch] != sample {
+                        swaps_without_note[ch] += 1;
+                        if swaps_without_note[ch] >= 4 {
+                            swap_detected = true;
+                        }
+                    }
+                } else if period != 0 {
+                    swaps_without_note[ch] = 0;
+                }
+                if sample != 0 {
+                    last_instrument[ch] = sample;
+                }
                 cells.push(Cell {
                     note: note_from_period(period),
                     instrument: sample,
@@ -250,24 +281,22 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
     }
     orders.push(OrderEntry::End);
 
-    // ProTracker's "one-shot loop" behaviour applies to M.K./M!K!/PATT
-    // modules that only use 8xx for small panning values (not as sync
-    // markers with parameters >= 0x30).
-    let pt_magic = data.len() >= 1084 && matches!(&data[1080..1084], b"M.K." | b"M!K!" | b"PATT");
-    let one_shot_loops = pt_magic
-        && patterns.iter().all(|pattern| {
-            pattern
-                .cells
-                .iter()
-                .all(|cell| !(cell.effect.op == 0x8 && cell.effect.param >= 0x30))
-        });
+    // ProTracker 1/2 mode: M.K./M!K!/PATT modules that stay inside the Amiga
+    // note range and have no sample with a zero loop length.
+    let pt_magic = matches!(&data[1080..1084], b"M.K." | b"M!K!" | b"PATT");
+    let pt_mode = pt_magic && only_amiga_notes && !has_rep_len0;
+    // ProTracker's "one-shot loop" behaviour applies in PT mode when 8xx
+    // is not used as a sync marker (parameters below 0x30).
+    let one_shot_loops = pt_mode && max_panning < 0x30 && data[951] != 0x7F;
+    let ignore_panning = pt_mode && max_panning < 0x30;
+    let sample_swap = pt_mode || swap_detected;
 
     let channels = layout.channels;
     let channel_settings = (0..channels)
         .map(|ch| ChannelSetting {
             // Amiga LRRL panning repeats every four channels, at 25% / 75%
             // like OpenMPT (not hard left / right).
-            initial_pan: if matches!(ch & 3, 1 | 2) { 191 } else { 64 },
+            initial_pan: if matches!(ch & 3, 1 | 2) { 192 } else { 64 },
             ..Default::default()
         })
         .collect();
@@ -276,8 +305,10 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
         title,
         format: ModuleFormat::Mod,
         quirks: PlaybackQuirks {
-            pt_swap_on_loop: true,
+            pt_swap_on_loop: sample_swap,
             mod_one_shot_loops: one_shot_loops,
+            mod_pt_mode: pt_mode,
+            mod_ignore_panning: ignore_panning,
             ..Default::default()
         },
         channel_settings,
@@ -355,7 +386,7 @@ mod tests {
         assert_eq!(module.patterns[0].rows, 64);
         assert_eq!(module.channel_settings.len(), 4);
         assert_eq!(module.channel_settings[0].initial_pan, 64);
-        assert_eq!(module.channel_settings[1].initial_pan, 191);
+        assert_eq!(module.channel_settings[1].initial_pan, 192);
         let cell = module.patterns[0].cell(0, 0).unwrap();
         assert_eq!(cell.note, Note::Pitch(60));
         assert_eq!(cell.instrument, 1);

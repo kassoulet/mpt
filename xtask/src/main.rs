@@ -163,7 +163,7 @@ loudness envelope, duration and stereo balance are compared, not samples.</p>
 <ul>
 {skipped_rows}</ul>
 <footer>Passing needs envelope correlation ≥ 0.90, NRMSE ≤ 0.50, duration within
-0.15 s of libopenmpt and stereo balance within 0.25.</footer>
+0.15 s of libopenmpt, level within 2 dB and stereo balance within 0.25.</footer>
 </html>
 "#,
         total = reports.len(),
