@@ -15,13 +15,17 @@ pub(crate) struct SampleFrames {
     pub finetune: f64,
     pub loop_start: u32,
     pub loop_end: u32,
+    /// ProTracker one-shot loop: while the sample is in its first pass,
+    /// `loop_end` is the full length; after that wraps, this is the real
+    /// loop end to use from then on.
+    pub one_shot_loop_end: Option<u32>,
     pub loop_mode: Option<LoopMode>,
     pub volume: f32,
     pub pan: Option<u8>,
 }
 
 impl SampleFrames {
-    pub fn from_sample(sample: &Sample) -> Self {
+    pub fn from_sample(sample: &Sample, one_shot_loop: bool) -> Self {
         let mut left = Vec::new();
         let mut right = Vec::new();
         let stereo = match &sample.data {
@@ -48,10 +52,20 @@ impl SampleFrames {
         let len = left.len() as u32;
         let mut loop_start = 0;
         let mut loop_end = 0;
+        let mut one_shot_loop_end = None;
         let mut loop_mode = None;
         if let Some(l) = sample.loop_info {
             let start = l.start.min(len);
-            let end = l.end.min(len);
+            let stored_end = l.end.min(len);
+            // ProTracker "one-shot" loop: when the loop starts at the sample
+            // start, the first pass plays the whole sample, then the stored
+            // loop repeats.
+            let end = if one_shot_loop && start == 0 && stored_end > 0 && stored_end < len {
+                one_shot_loop_end = Some(stored_end);
+                len
+            } else {
+                stored_end
+            };
             if end > start {
                 loop_start = start;
                 loop_end = end;
@@ -72,6 +86,7 @@ impl SampleFrames {
             finetune: sample.finetune as f64 / 128.0,
             loop_start,
             loop_end,
+            one_shot_loop_end,
             loop_mode,
             volume: sample.global_volume.min(64) as f32 / 64.0,
             pan: sample.default_pan,
@@ -90,6 +105,7 @@ pub(crate) struct Voice {
     pub c5_speed: f64,
     pub loop_start: u32,
     pub loop_end: u32,
+    pub one_shot_loop_end: Option<u32>,
     pub loop_mode: Option<LoopMode>,
     pub gain: f32,
     pub volume: Ramp,
@@ -107,6 +123,7 @@ impl Voice {
             c5_speed: 8363.0,
             loop_start: 0,
             loop_end: 0,
+            one_shot_loop_end: None,
             loop_mode: None,
             gain: 1.0,
             volume: Ramp::new(0.0),
@@ -130,6 +147,7 @@ impl Voice {
         self.c5_speed = meta.c5_speed;
         self.loop_start = meta.loop_start;
         self.loop_end = meta.loop_end;
+        self.one_shot_loop_end = meta.one_shot_loop_end;
         self.loop_mode = meta.loop_mode;
         self.gain = meta.volume * gain_scale;
         self.pos = offset as f64;
@@ -144,6 +162,9 @@ impl Voice {
 
     pub fn retrigger(&mut self) {
         self.pos = 0.0;
+        if self.one_shot_loop_end.is_some() {
+            self.loop_end = self.len;
+        }
         self.volume.reset(0.0);
     }
 
@@ -154,9 +175,18 @@ impl Voice {
         match self.loop_mode {
             Some(LoopMode::Forward) if self.loop_end > self.loop_start => {
                 let start = self.loop_start as f64;
-                let len = self.loop_end as f64 - start;
                 if self.pos >= self.loop_end as f64 {
-                    self.pos = start + (self.pos - start) % len;
+                    if let Some(short) = self.one_shot_loop_end {
+                        if short > self.loop_start && self.loop_end != short {
+                            let full_len = self.loop_end as f64 - start;
+                            self.pos = start + (self.pos - start) % full_len;
+                            self.loop_end = short;
+                        }
+                    }
+                    let len = self.loop_end as f64 - start;
+                    if self.pos >= self.loop_end as f64 {
+                        self.pos = start + (self.pos - start) % len;
+                    }
                 }
             }
             Some(LoopMode::PingPong) if self.loop_end > self.loop_start + 1 => {

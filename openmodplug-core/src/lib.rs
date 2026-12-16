@@ -69,6 +69,9 @@ pub struct PlaybackQuirks {
     pub it_old_effects: bool,
     pub it_compatible_gxx: bool,
     pub pt_swap_on_loop: bool,
+    /// ProTracker one-shot loops: a sample whose loop starts at 0 loops the
+    /// whole sample instead of just the header's loop length.
+    pub mod_one_shot_loops: bool,
 }
 
 #[derive(Debug, Clone, Copy)]

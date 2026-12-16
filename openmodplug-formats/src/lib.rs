@@ -78,7 +78,9 @@ fn channels_from_magic(magic: &[u8]) -> Option<(u16, usize)> {
                 return (1..=64).contains(&channels).then_some((channels, 1084));
             }
             if m[0] == b'T' && m[1] == b'D' && m[2] == b'Z' && m[3].is_ascii_digit() {
-                return Some(((m[3] - b'0') as u16, 1084));
+                let channels = (m[3] - b'0') as u16;
+                // TDZ0 has no channels and cannot describe a playable module.
+                return (channels > 0).then_some((channels, 1084));
             }
             return None;
         }
@@ -97,7 +99,13 @@ fn detect_layout(data: &[u8]) -> Result<Layout, FormatError> {
         return Err(FormatError::Unsupported);
     }
     if data.len() >= 1084 {
+        if &data[1080..1083] == b"TDZ" && data[1083] == b'0' {
+            return Err(FormatError::Unsupported);
+        }
         if let Some((channels, pattern_offset)) = channels_from_magic(&data[1080..1084]) {
+            if channels == 0 {
+                return Err(FormatError::Unsupported);
+            }
             return Ok(Layout {
                 channels,
                 sample_count: 31,
@@ -161,11 +169,15 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
     }
 
     let song_len = data[layout.song_len_offset].min(128) as usize;
+    if song_len == 0 {
+        return Err(FormatError::TooShort);
+    }
     let order_bytes = &data[layout.orders_offset..layout.orders_offset + 128];
     let pattern_size = 64 * 4 * layout.channels as usize;
     let sample_total: usize = sample_bytes.iter().sum();
 
-    // Patterns must fit between the header and the sample data.
+    // Patterns must fit between the header and the sample data, and the
+    // sample data must be fully present.
     let available = data
         .len()
         .saturating_sub(layout.pattern_offset)
@@ -178,13 +190,18 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
             pattern_index = pattern_index.max(o as u16 + 1);
         }
     }
-    // Everything the header points at must exist. A file that claims more
-    // patterns or samples than it holds is not a MOD; without this check a
-    // random binary would "parse" through the 15-sample fallback.
-    if pattern_index as usize > max_patterns {
+    // Everything the header points at must exist. A file that claims no
+    // patterns, more patterns, or more sample data than it holds is not a
+    // MOD; without these checks a random binary would "parse" through the
+    // 15-sample fallback.
+    if pattern_index == 0 || pattern_index as usize > max_patterns {
         return Err(FormatError::TooShort);
     }
     let pattern_count = pattern_index as usize;
+    let sample_start = layout.pattern_offset + pattern_count * pattern_size;
+    if sample_start + sample_total > data.len() {
+        return Err(FormatError::TooShort);
+    }
 
     let mut patterns = Vec::with_capacity(pattern_count);
     for p in 0..pattern_count {
@@ -198,12 +215,8 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
                 let sample = (bytes[0] & 0xF0) | (bytes[2] >> 4);
                 let effect = bytes[2] & 0x0F;
                 let param = bytes[3];
-                let finetune = samples
-                    .get(sample.wrapping_sub(1) as usize)
-                    .map(|s| s.finetune as f64 / 128.0)
-                    .unwrap_or(0.0);
                 cells.push(Cell {
-                    note: note_from_period(period, finetune),
+                    note: note_from_period(period),
                     instrument: sample,
                     volume_cmd: Default::default(),
                     effect: openmodplug_core::EffectCommand { op: effect, param },
@@ -217,18 +230,14 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
         });
     }
 
-    let mut offset = layout.pattern_offset + pattern_count * pattern_size;
+    let mut offset = sample_start;
     for (sample, length) in samples.iter_mut().zip(&sample_bytes) {
-        let end = (offset + length).min(data.len());
-        let start = offset.min(end);
+        let end = offset + length;
         sample.data = SampleData::Mono8(
-            data[start..end]
-                .iter()
-                // Amiga samples are unsigned; our AST stores signed 8-bit.
-                .map(|&b| (b as i16 - 128) as i8)
-                .collect(),
+            // MOD samples are signed 8-bit PCM, like the AST stores.
+            data[offset..end].iter().map(|&b| b as i8).collect(),
         );
-        offset += length;
+        offset = end;
     }
 
     let mut orders = Vec::with_capacity(song_len + 1);
@@ -241,11 +250,24 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
     }
     orders.push(OrderEntry::End);
 
+    // ProTracker's "one-shot loop" behaviour applies to M.K./M!K!/PATT
+    // modules that only use 8xx for small panning values (not as sync
+    // markers with parameters >= 0x30).
+    let pt_magic = data.len() >= 1084 && matches!(&data[1080..1084], b"M.K." | b"M!K!" | b"PATT");
+    let one_shot_loops = pt_magic
+        && patterns.iter().all(|pattern| {
+            pattern
+                .cells
+                .iter()
+                .all(|cell| !(cell.effect.op == 0x8 && cell.effect.param >= 0x30))
+        });
+
     let channels = layout.channels;
     let channel_settings = (0..channels)
         .map(|ch| ChannelSetting {
-            // Amiga LRRL panning repeats every four channels.
-            initial_pan: if matches!(ch & 3, 1 | 2) { 255 } else { 0 },
+            // Amiga LRRL panning repeats every four channels, at 25% / 75%
+            // like OpenMPT (not hard left / right).
+            initial_pan: if matches!(ch & 3, 1 | 2) { 191 } else { 64 },
             ..Default::default()
         })
         .collect();
@@ -255,6 +277,7 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
         format: ModuleFormat::Mod,
         quirks: PlaybackQuirks {
             pt_swap_on_loop: true,
+            mod_one_shot_loops: one_shot_loops,
             ..Default::default()
         },
         channel_settings,
@@ -265,18 +288,16 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
     })
 }
 
-fn note_from_period(period: u16, finetune: f64) -> Note {
+fn note_from_period(period: u16) -> Note {
     if period == 0 {
         return Note::None;
     }
-    // The stored period already includes the sample finetune; normalise it
-    // back to the finetune-0 table before picking the note, then let the
-    // player apply the finetune again.
-    let target = period as f64 * libm::exp2(finetune / 12.0);
+    // Pick the nearest entry of the raw ProTracker period table, like
+    // OpenMPT does. The sample finetune is applied during playback, not here.
     let mut best = 0;
-    let mut best_delta = f64::MAX;
+    let mut best_delta = u16::MAX;
     for (i, &p) in PERIODS.iter().enumerate() {
-        let delta = (p as f64 - target).abs();
+        let delta = p.abs_diff(period);
         if delta < best_delta {
             best_delta = delta;
             best = i;
@@ -333,8 +354,8 @@ mod tests {
         assert_eq!(module.patterns[0].channels, 4);
         assert_eq!(module.patterns[0].rows, 64);
         assert_eq!(module.channel_settings.len(), 4);
-        assert_eq!(module.channel_settings[0].initial_pan, 0);
-        assert_eq!(module.channel_settings[1].initial_pan, 255);
+        assert_eq!(module.channel_settings[0].initial_pan, 64);
+        assert_eq!(module.channel_settings[1].initial_pan, 191);
         let cell = module.patterns[0].cell(0, 0).unwrap();
         assert_eq!(cell.note, Note::Pitch(60));
         assert_eq!(cell.instrument, 1);
@@ -344,18 +365,11 @@ mod tests {
 
     #[test]
     fn period_table_maps_to_notes() {
-        assert_eq!(note_from_period(856, 0.0), Note::Pitch(48));
-        assert_eq!(note_from_period(428, 0.0), Note::Pitch(60));
-        assert_eq!(note_from_period(113, 0.0), Note::Pitch(83));
-        assert_eq!(note_from_period(0, 0.0), Note::None);
-    }
-
-    #[test]
-    fn finetuned_period_maps_to_the_same_note() {
-        // A sample with finetune +7/8 semitone stores a period 2^(7/96) shorter.
-        let base = 428.0f64;
-        let ft_period = (base * libm::exp2(-7.0 / 96.0)).round() as u16;
-        assert_eq!(note_from_period(ft_period, 7.0 / 8.0), Note::Pitch(60));
+        assert_eq!(note_from_period(856), Note::Pitch(48));
+        assert_eq!(note_from_period(428), Note::Pitch(60));
+        assert_eq!(note_from_period(285), Note::Pitch(67));
+        assert_eq!(note_from_period(113), Note::Pitch(83));
+        assert_eq!(note_from_period(0), Note::None);
     }
 
     #[test]
@@ -375,5 +389,37 @@ mod tests {
     #[test]
     fn rejects_short_files() {
         assert!(matches!(parse_mod(&[0u8; 10]), Err(FormatError::TooShort)));
+    }
+
+    #[test]
+    fn rejects_invalid_mod_input() {
+        // Unknown TDZ channel count.
+        let mut zero_channel = build_mod(428, 0);
+        zero_channel[1080..1084].copy_from_slice(b"TDZ0");
+        assert!(matches!(
+            parse_mod(&zero_channel),
+            Err(FormatError::Unsupported)
+        ));
+
+        // Empty order list.
+        let mut empty_orders = build_mod(428, 0);
+        empty_orders[950] = 0;
+        assert!(matches!(
+            parse_mod(&empty_orders),
+            Err(FormatError::TooShort)
+        ));
+
+        // Order list points at a pattern that is not in the file.
+        let mut missing_pattern = build_mod(428, 0);
+        missing_pattern[952] = 1;
+        assert!(matches!(
+            parse_mod(&missing_pattern),
+            Err(FormatError::TooShort)
+        ));
+
+        // Sample data is shorter than the header says.
+        let mut truncated = build_mod(428, 0);
+        truncated.pop();
+        assert!(matches!(parse_mod(&truncated), Err(FormatError::TooShort)));
     }
 }

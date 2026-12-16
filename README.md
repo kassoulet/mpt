@@ -42,9 +42,17 @@ skipped and the rest of the suite still runs.
 ## Scope
 
 Implemented: MOD parsing (15/31-sample, `M.K.`, `6CHN`/`8CHN`/`xxCH`, `TDZx`,
-`FLTx`/`EXOx`, `FA0x`, `CD6x`/`CD8x`), Amiga panning, tick-accurate
-sequencing (speed/tempo, pattern delay and loop, note delay/cut/retrigger,
-order jump/break), song-loop detection, and the classic effects.
+`FLTx`/`EXOx`, `FA0x`, `CD6x`/`CD8x`), signed 8-bit samples, Amiga LRRL
+panning (25% / 75%), ProTracker one-shot loops, tick-accurate sequencing
+(speed/tempo, pattern delay and loop, note delay/cut/retrigger, order
+jump/break), instrument changes without a note, song-loop detection (a
+repeat visit to the start row is not a loop), and the classic effects. The
+parser rejects short files, unknown `TDZx` channel counts, empty order lists,
+missing patterns and truncated sample data.
 
-Not implemented: XM/IT/S3M parsing, envelopes, NNA/duplicate checks, filters,
-tremolo, panbrello, global volume/tempo slides, IT MIDI macros.
+All non-silent modules in `testdata/modules` pass the parity check. The four
+`flt_am_*` modules are skipped because libopenmpt renders them as silence.
+
+Not implemented: XM/IT/S3M parsing, envelopes, NNA/duplicate checks,
+Startrekker AM filter synthesis, filters, tremolo, panbrello, global
+volume/tempo slides, IT MIDI macros.

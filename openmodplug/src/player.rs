@@ -73,9 +73,9 @@ impl Channel {
     fn new(setting: &ChannelSetting) -> Self {
         Self {
             voice: Voice::new(),
-            // ProTracker's channel starts on sample 1, so a note without an
-            // instrument still plays something.
-            instrument: 1,
+            // No sample is selected until a pattern cell names one, so a
+            // note without an instrument before that stays silent.
+            instrument: 0,
             pitch: 0.0,
             volume: if setting.muted {
                 0
@@ -137,10 +137,11 @@ pub struct Player {
 
 impl Player {
     pub fn new(module: Module, config: RenderConfig) -> Self {
+        let one_shot = module.quirks.mod_one_shot_loops;
         let bank: Vec<SampleFrames> = module
             .samples
             .iter()
-            .map(SampleFrames::from_sample)
+            .map(|sample| SampleFrames::from_sample(sample, one_shot))
             .collect();
 
         let nch = module.channel_settings.len().max(
@@ -288,22 +289,46 @@ impl Player {
     }
 
     fn advance_row(&mut self) {
+        // Delayed notes and note cuts only belong to the row that scheduled
+        // them. A tick index that never arrives (e.g. `EDx` with x >= speed)
+        // must not fire in a later row.
+        for channel in &mut self.channels {
+            channel.pending_note = None;
+            channel.cut_tick = None;
+        }
+
         let jump = self.pending_jump.take();
         let brk = self.pending_break.take();
         let pattern_loop = self.pending_loop.take();
 
         let mut order = self.order;
         let mut row = self.row as u32 + 1;
+        let mut transition = false;
         if let Some(r) = pattern_loop {
             // A running pattern loop wins: OpenMPT ignores a Bxx/Dxx on the
             // same row while the loop is still active.
             row = r as u32;
+            transition = true;
         } else if let Some(o) = jump {
             order = o as usize;
             row = brk.unwrap_or(0) as u32;
+            transition = true;
         } else if let Some(r) = brk {
             order += 1;
             row = r as u32;
+            transition = true;
+        }
+        if transition && self.pattern_delay > 0 {
+            // OpenMPT quirk: a jump, break or pattern loop on a row with a
+            // pattern delay (EEx) lands one row later than usual. In
+            // particular B00 on row 0 then goes to row 1 instead of looping
+            // back to the first row.
+            row += 1;
+        }
+        if transition && (jump.is_some() || brk.is_some()) && order >= self.song_len() {
+            // A jump or break past the end of the order list goes to the
+            // restart position (the start of the song).
+            order = 0;
         }
 
         loop {
@@ -334,6 +359,15 @@ impl Player {
                 }
             }
         }
+    }
+
+    /// Number of playable orders, not counting the trailing `End` marker.
+    fn song_len(&self) -> usize {
+        self.module
+            .orders
+            .iter()
+            .position(|entry| *entry == OrderEntry::End)
+            .unwrap_or(self.module.orders.len())
     }
 
     /// Records the row the sequencer just moved to. A repeat visit with the
@@ -454,6 +488,14 @@ impl Player {
             Note::None => {
                 if instrument != 0 {
                     self.channels[ch].instrument = instrument;
+                    // In sample mode, an instrument number without a note
+                    // resets the channel volume to that sample's default
+                    // volume (OpenMPT does this for MOD instruments too).
+                    if !self.instrument_mode() {
+                        if let Some(sample) = self.module.samples.get(instrument as usize - 1) {
+                            self.channels[ch].volume = sample.default_volume.min(64);
+                        }
+                    }
                 }
             }
             Note::KeyOff | Note::NoteFade => {
@@ -586,7 +628,14 @@ impl Player {
                     self.tempo = param as u16;
                 }
             }
-            fx::POSITION_JUMP => self.pending_jump = Some(param as u16),
+            fx::POSITION_JUMP => {
+                self.pending_jump = Some(param as u16);
+                // MOD quirk: a position jump to the right of a pattern break
+                // on the same row resets that break's target row to 0.
+                if matches!(self.module.format, ModuleFormat::Mod) && self.pending_break.is_some() {
+                    self.pending_break = Some(0);
+                }
+            }
             fx::PATTERN_BREAK => {
                 self.pending_break = Some(((param >> 4) as u16) * 10 + (param & 0x0F) as u16);
             }

@@ -6,18 +6,6 @@
 
 use std::path::Path;
 
-/// Modules that must match libopenmpt. The rest of the corpus is still
-/// rendered and compared, but differences are reported by the `xtask` table
-/// and the published report instead of failing the build: they need features
-/// that are not implemented yet (see the README's "Not implemented" list).
-const KNOWN_GOOD: &[&str] = &[
-    "TDZ3.MOD",
-    "pattern_loop_dt.mod",
-    "pattern_loop_dt_breakjump.mod",
-    "pattern_loop_octalyser.mod",
-    "pattern_loop_octalyser_breakjump.mod",
-];
-
 #[test]
 fn renders_match_libopenmpt() {
     if !xtask::reference_available() {
@@ -57,32 +45,18 @@ fn renders_match_libopenmpt() {
         }
     }
 
-    let regressions: Vec<&String> = failures
-        .iter()
-        .filter(|line| KNOWN_GOOD.iter().any(|name| line.starts_with(name)))
-        .collect();
     assert!(
-        regressions.is_empty(),
-        "{} known-good modules regressed:\n{}",
-        regressions.len(),
-        regressions
-            .iter()
-            .map(|s| s.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
+        failures.is_empty(),
+        "{} of {compared} modules differ from libopenmpt ({} skipped):\n{}",
+        failures.len(),
+        skipped.len(),
+        failures.join("\n")
     );
-    for expected in KNOWN_GOOD {
-        assert!(
-            corpus.iter().any(|path| file_name(path) == *expected),
-            "{expected} missing from the corpus"
-        );
-    }
-    if !failures.is_empty() {
+    if !skipped.is_empty() {
         eprintln!(
-            "{} of {compared} modules still differ from libopenmpt ({} skipped):\n{}",
-            failures.len(),
+            "{compared} modules matched libopenmpt; {} skipped:\n{}",
             skipped.len(),
-            failures.join("\n")
+            skipped.join("\n")
         );
     }
 }
