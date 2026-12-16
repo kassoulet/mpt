@@ -27,3 +27,19 @@ version = "0.1.0"
 dependencies = [
  "libm",
 ]
+
+[[package]]
+name = "openmodplug-formats"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "openmodplug-core",
+]
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "openmodplug",
+ "openmodplug-formats",
+]

@@ -73,8 +73,7 @@ impl SampleFrames {
             loop_start,
             loop_end,
             loop_mode,
-            volume: (sample.default_volume.min(64) as f32 / 64.0)
-                * (sample.global_volume.min(64) as f32 / 64.0),
+            volume: sample.global_volume.min(64) as f32 / 64.0,
             pan: sample.default_pan,
         }
     }

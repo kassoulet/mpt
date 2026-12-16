@@ -1,3 +1,4 @@
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use openmodplug_core::{
     effect as fx, volume as vol, Cell, ChannelSetting, EffectCommand, Module, ModuleFormat, Note,
@@ -72,7 +73,9 @@ impl Channel {
     fn new(setting: &ChannelSetting) -> Self {
         Self {
             voice: Voice::new(),
-            instrument: 0,
+            // ProTracker's channel starts on sample 1, so a note without an
+            // instrument still plays something.
+            instrument: 1,
             pitch: 0.0,
             volume: if setting.muted {
                 0
@@ -125,6 +128,11 @@ pub struct Player {
     finished: bool,
     master: f32,
     separation: f32,
+    /// Rows already played, and the pattern-loop counter state each was
+    /// played with. Reaching a row again in the same state means the song
+    /// loops, which is where playback ends (like libopenmpt's row visitor).
+    visited: BTreeSet<(usize, u16)>,
+    loop_states: BTreeMap<(usize, u16), Vec<u32>>,
 }
 
 impl Player {
@@ -179,6 +187,8 @@ impl Player {
             finished: false,
             master,
             separation,
+            visited: BTreeSet::new(),
+            loop_states: BTreeMap::new(),
         };
         player.seek_start();
         player
@@ -236,6 +246,7 @@ impl Player {
                 Some(OrderEntry::Pattern(p)) if (*p as usize) < self.module.patterns.len() => {
                     self.order = order;
                     self.pattern_index = *p as usize;
+                    self.check_loop();
                     return;
                 }
                 Some(OrderEntry::Skip) => order += 1,
@@ -283,14 +294,15 @@ impl Player {
 
         let mut order = self.order;
         let mut row = self.row as u32 + 1;
-        if let Some(o) = jump {
+        if let Some(r) = pattern_loop {
+            // A running pattern loop wins: OpenMPT ignores a Bxx/Dxx on the
+            // same row while the loop is still active.
+            row = r as u32;
+        } else if let Some(o) = jump {
             order = o as usize;
             row = brk.unwrap_or(0) as u32;
         } else if let Some(r) = brk {
             order += 1;
-            row = r as u32;
-        }
-        if let Some(r) = pattern_loop {
             row = r as u32;
         }
 
@@ -303,6 +315,7 @@ impl Player {
                             self.order = order;
                             self.row = row as u16;
                             self.pattern_index = idx;
+                            self.check_loop();
                             return;
                         }
                         _ => {
@@ -321,6 +334,38 @@ impl Player {
                 }
             }
         }
+    }
+
+    /// Records the row the sequencer just moved to. A repeat visit with the
+    /// same per-channel pattern-loop counters means the song has looped, so
+    /// playback ends here instead of running forever.
+    fn check_loop(&mut self) {
+        let mut hash: u32 = 0x811c_9dc5;
+        let mut loops = false;
+        for (ch, channel) in self.channels.iter().enumerate() {
+            if channel.loop_count != 0 {
+                loops = true;
+                hash = (hash ^ ch as u32).wrapping_mul(0x0100_0193);
+                hash = (hash ^ channel.loop_count as u32).wrapping_mul(0x0100_0193);
+            }
+        }
+        let key = (self.order, self.row);
+        let seen = self.loop_states.get(&key);
+        let had_loops = seen.is_some_and(|s| !s.is_empty());
+        if (had_loops && seen.is_some_and(|s| s.contains(&hash)))
+            || (!had_loops && !loops && self.visited.contains(&key))
+        {
+            self.finish();
+            return;
+        }
+        if had_loops || loops {
+            let states = self.loop_states.entry(key).or_default();
+            if !had_loops && self.visited.contains(&key) {
+                states.push(0);
+            }
+            states.push(hash);
+        }
+        self.visited.insert(key);
     }
 
     fn finish(&mut self) {
@@ -436,6 +481,11 @@ impl Player {
 
         if let Some(pan) = self.bank[sample].pan {
             self.channels[ch].pan = pan;
+        }
+        if instrument != 0 {
+            // A new instrument resets the channel to the sample's own volume;
+            // a note without one keeps whatever the channel had.
+            self.channels[ch].volume = self.module.samples[sample].default_volume.min(64);
         }
         let offset = self.channels[ch].offset;
         self.channels[ch].offset = 0;

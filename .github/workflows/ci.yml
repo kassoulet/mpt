@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # libopenmpt + a C compiler build the reference renderer used by the
+      # parity tests; pkg-config tells xtask where the headers are.
+      - name: Install libopenmpt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libopenmpt-dev pkg-config build-essential
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  report:
+    name: parity report
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install libopenmpt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libopenmpt-dev pkg-config build-essential
+      - name: Render parity report
+        # The step may report failures (modules that do not match yet); the
+        # page is published either way.
+        run: cargo run -q -p xtask --release -- --html target/report/index.html || true
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/report
+      - id: deploy
+        uses: actions/deploy-pages@v4
