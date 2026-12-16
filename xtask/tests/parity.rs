@@ -73,9 +73,7 @@ fn renders_match_libopenmpt() {
     );
     for expected in KNOWN_GOOD {
         assert!(
-            corpus
-                .iter()
-                .any(|path| file_name(path) == *expected),
+            corpus.iter().any(|path| file_name(path) == *expected),
             "{expected} missing from the corpus"
         );
     }
