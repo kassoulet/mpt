@@ -1,8 +1,9 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, freebuff/b06e61f3214459e71e6d6d71]
   pull_request:
 
 env:
@@ -49,7 +50,7 @@ jobs:
   report:
     name: parity report
     needs: [lint, test]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/freebuff/b06e61f3214459e71e6d6d71'
     runs-on: ubuntu-latest
     container: debian:bookworm
     permissions:
