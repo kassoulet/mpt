@@ -144,27 +144,19 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
         saved_version >= 0x0130_0036 || saved_version == 0x0130_0000
     };
     let instrument_mode = flags & 0x0004 != 0;
-    // ModPlug/OpenMPT IT exports that libopenmpt resets to its original
-    // playback behaviour and mix levels. Modern OpenMPT files carry a STPM
-    // chunk that overrides the playback flags and mix level, so they are
-    // handled by the normal module headers instead.
-    let has_stpm = data.windows(4).any(|w| w == b"STPM");
-    let is_bero_tracker = data.windows(4).any(|w| w == b"MODU");
-    let it_modplug_old = !is_bero_tracker
-        && if cwtv & 0xF000 == 0x5000 {
-            &data[60..64] == b"OMPT" && !has_stpm
-        } else {
-            cwtv == 0x0888
-                || cmwt == 0x0888
-                || (cwtv == 0x0217 && cmwt == 0x0200 && reserved == 0)
-                || (cwtv == 0x0214 && cmwt == 0x0202 && reserved == 0)
-                || (cwtv == 0x0300
-                    && cmwt == 0x0300
-                    && reserved == 0
-                    && ordnum == 256
-                    && sep == 128
-                    && data[53] == 0)
-        };
+    // Old ModPlug/OpenMPT IT fingerprints that libopenmpt treats as
+    // ModPlug-made. It resets playback behaviours and uses original mix
+    // levels for these files.
+    let it_modplug_old = cwtv == 0x0888
+        || cmwt == 0x0888
+        || (cwtv == 0x0217 && cmwt == 0x0200 && reserved == 0)
+        || (cwtv == 0x0214 && cmwt == 0x0202 && reserved == 0)
+        || (cwtv == 0x0300
+            && cmwt == 0x0300
+            && reserved == 0
+            && ordnum == 256
+            && sep == 128
+            && data[53] == 0);
     if it_modplug_old {
         it_old_effects = false;
         it_compatible_gxx = false;
@@ -1682,5 +1674,77 @@ fn parse_stpm(
             _ => {}
         }
         pos = data_pos + size;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_it_header(
+        cwtv: u16,
+        cmwt: u16,
+        reserved: u32,
+        ordnum: u16,
+        sep: u8,
+        pwd: u8,
+    ) -> Vec<u8> {
+        let mut data = vec![0u8; 192 + ordnum as usize];
+        data[0..4].copy_from_slice(b"IMPM");
+        data[32..34].copy_from_slice(&ordnum.to_le_bytes());
+        data[40..42].copy_from_slice(&cwtv.to_le_bytes());
+        data[42..44].copy_from_slice(&cmwt.to_le_bytes());
+        data[44..46].copy_from_slice(&(0x0010u16 | 0x0020 | 0x1000).to_le_bytes());
+        data[48] = 64;
+        data[49] = 48;
+        data[50] = 6;
+        data[51] = 125;
+        data[52] = sep;
+        data[53] = pwd;
+        data[60..64].copy_from_slice(&reserved.to_le_bytes());
+        data[192..].fill(0xFF);
+        data
+    }
+
+    #[test]
+    fn old_modplug_it_fingerprints_are_detected() {
+        let cases = [
+            ("cwtv 0888", 0x0888, 0x0214, 0, 1, 128, 0),
+            ("cmwt 0888", 0x0214, 0x0888, 0, 1, 128, 0),
+            ("cwtv 0217", 0x0217, 0x0200, 0, 1, 128, 0),
+            ("cwtv 0214", 0x0214, 0x0202, 0, 1, 128, 0),
+            ("cwtv 0300", 0x0300, 0x0300, 0, 256, 128, 0),
+        ];
+        for (label, cwtv, cmwt, reserved, ordnum, sep, pwd) in cases {
+            let data = test_it_header(cwtv, cmwt, reserved, ordnum, sep, pwd);
+            let quirks = parse_it(&data).unwrap().quirks;
+            assert!(quirks.it_modplug_old, "{label}");
+            assert!(!quirks.it_old_effects, "{label}");
+            assert!(!quirks.it_compatible_gxx, "{label}");
+            assert!(!quirks.it_periods_are_hertz, "{label}");
+            assert!(!quirks.it_extended_filter_range, "{label}");
+        }
+    }
+
+    #[test]
+    fn old_modplug_it_fingerprint_near_misses_are_rejected() {
+        let ompt = u32::from_le_bytes(*b"OMPT");
+        let cases = [
+            ("0217 reserved", 0x0217, 0x0200, 1, 1, 128, 0),
+            ("0214 reserved", 0x0214, 0x0202, 1, 1, 128, 0),
+            ("0300 orders", 0x0300, 0x0300, 0, 255, 128, 0),
+            ("0300 separation", 0x0300, 0x0300, 0, 256, 127, 0),
+            ("0300 pitch wheel depth", 0x0300, 0x0300, 0, 256, 128, 1),
+            ("0300 OMPT marker", 0x0300, 0x0300, ompt, 256, 128, 0),
+        ];
+        for (label, cwtv, cmwt, reserved, ordnum, sep, pwd) in cases {
+            let data = test_it_header(cwtv, cmwt, reserved, ordnum, sep, pwd);
+            let quirks = parse_it(&data).unwrap().quirks;
+            assert!(!quirks.it_modplug_old, "{label}");
+            assert!(quirks.it_old_effects, "{label}");
+            assert!(quirks.it_compatible_gxx, "{label}");
+            assert!(quirks.it_periods_are_hertz, "{label}");
+            assert!(quirks.it_extended_filter_range, "{label}");
+        }
     }
 }
