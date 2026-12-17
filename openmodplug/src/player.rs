@@ -2,7 +2,8 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use openmodplug_core::{
     effect as fx, volume as vol, Cell, ChannelSetting, DuplicateCheckAction, DuplicateCheckType,
-    Instrument, Module, ModuleFormat, NewNoteAction, Note, OrderEntry, VolumeCommand,
+    Instrument, InstrumentFilterMode, Module, ModuleFormat, NewNoteAction, Note, OrderEntry,
+    VolumeCommand,
 };
 use openmodplug_dsp::{gain_units, interpolate, InterpolationMode, SincTable};
 
@@ -107,6 +108,50 @@ fn xm_pan_table(pan: i32) -> i32 {
     let pan = pan.min(256);
     let v = libm::sqrt(pan as f64 / 256.0) * 65_536.0;
     libm::floor(v + 0.5) as i32
+}
+
+/// IT's GetVibratoDelta() with IT-compatible tables. Random waveforms use
+/// the player PRNG rather than a fixed table.
+fn it_vibrato_delta(kind: u8, position: u8, rng: &mut u32) -> i32 {
+    match kind & 3 {
+        0 => IT_SINUS[position as usize] as i32,
+        1 => 64 - (position as i32 + 1) / 2,
+        2 => {
+            if position < 128 {
+                64
+            } else {
+                0
+            }
+        }
+        _ => random_bits(rng, 7) - 0x40,
+    }
+}
+
+fn next_random(state: &mut u32) -> u32 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    x
+}
+
+fn random_bits(state: &mut u32, bits: u32) -> i32 {
+    (next_random(state) >> (32 - bits)) as i32
+}
+
+fn random_i8(state: &mut u32) -> i8 {
+    (next_random(state) >> 24) as u8 as i8
+}
+
+fn effective_pan(channel: &Channel, is_it: bool) -> i32 {
+    let mut pan = channel.pan as i32;
+    if is_it {
+        pan = (pan + channel.pan_swing as i32).clamp(0, 256);
+        let delta = ((channel.panbrello_offset as i32 * channel.panbrello_depth as i32) + 2) / 8;
+        pan = (pan + delta).clamp(0, 256);
+    }
+    pan
 }
 
 fn get_vib_delta(kind: u8, position: u8) -> i32 {
@@ -563,9 +608,18 @@ struct Channel {
     vib_depth: u8,
     vib_pos: u8,
     it_vib_amount: i32,
+    auto_vib_pos: u32,
+    auto_vib_depth: i32,
     trm_speed: u8,
     trm_depth: u8,
     trm_pos: u8,
+    panbrello_type: u8,
+    panbrello_speed: u8,
+    panbrello_depth: u8,
+    panbrello_pos: u8,
+    panbrello_offset: i8,
+    panbrello_random_memory: i8,
+    pan_swing: i16,
     tremor_param: u8,
     tremor_count: u8,
     it_env_pos: [i32; 3],
@@ -581,6 +635,8 @@ struct Channel {
     retrig_param: u8,
     retrig_count: u8,
     old_cmd_ex: u8,
+    tempo_memory: u8,
+    tempo_slide_step: i16,
     global_vol_slide: u8,
     tremolo_delta: i16,
     offset_memory: u32,
@@ -713,9 +769,18 @@ impl Channel {
             vib_depth: 0,
             vib_pos: 0,
             it_vib_amount: 0,
+            auto_vib_pos: 0,
+            auto_vib_depth: 0,
             trm_speed: 0,
             trm_depth: 0,
             trm_pos: 0,
+            panbrello_type: 0,
+            panbrello_speed: 0,
+            panbrello_depth: 0,
+            panbrello_pos: 0,
+            panbrello_offset: 0,
+            panbrello_random_memory: 0,
+            pan_swing: 0,
             tremor_param: 0,
             tremor_count: 0,
             it_env_pos: [0; 3],
@@ -731,6 +796,8 @@ impl Channel {
             retrig_param: 0,
             retrig_count: 0,
             old_cmd_ex: 0,
+            tempo_memory: 0,
+            tempo_slide_step: 0,
             global_vol_slide: 0,
             tremolo_delta: 0,
             offset_memory: 0,
@@ -870,6 +937,63 @@ fn filter_sample(
     out as f32 / 32768.0
 }
 
+fn it_apply_auto_vibrato(
+    period: &mut u32,
+    state_pos: &mut u32,
+    state_depth: &mut i32,
+    vib: openmodplug_core::AutoVibrato,
+    use_freq: bool,
+    rng: &mut u32,
+) -> i32 {
+    if vib.depth == 0 || vib.rate == 0 {
+        return 0;
+    }
+    let vibpos = (*state_pos & 0xFF) as usize;
+    let mut adepth = *state_depth + vib.sweep as i32;
+    adepth = adepth.min(vib.depth as i32 * 256);
+    *state_depth = adepth;
+    adepth /= 256;
+    *state_pos = state_pos.wrapping_add(vib.rate as u32);
+    let mut vdelta: i32 = match vib.waveform {
+        1 => {
+            if vibpos < 128 {
+                64
+            } else {
+                0
+            }
+        }
+        2 => ((vibpos as i32 + 1) / 2) - 64,
+        3 => 64 - (vibpos as i32 + 1) / 2,
+        4 => random_bits(rng, 7) - 0x40,
+        _ => IT_SINUS[vibpos] as i32,
+    };
+    vdelta = (vdelta * adepth) / 64;
+    let l = vdelta.unsigned_abs() as usize;
+    let (up, down, fine_up, fine_down) = if use_freq {
+        (&IT_LINEAR_UP, &IT_LINEAR_DOWN, &IT_FINE_UP, &IT_FINE_DOWN)
+    } else {
+        (&IT_LINEAR_DOWN, &IT_LINEAR_UP, &IT_FINE_DOWN, &IT_FINE_UP)
+    };
+    let mut p = (*period).min(u32::MAX / 256) * 256;
+    let table_main = if vdelta < 0 { down } else { up };
+    let table_fine = if vdelta < 0 { fine_down } else { fine_up };
+    let mut delta = ((p as u64 * table_main[l / 4] as u64) / 0x10000) as i64 - p as i64;
+    if l & 3 != 0 {
+        delta += ((p as u64 * table_fine[l & 3] as u64) / 0x10000) as i64 - p as i64;
+    }
+    p = ((p as i64 + delta) / 256).max(1) as u32;
+    *period = p;
+    (delta & 0xFF) as i32
+}
+
+fn apply_it_filter_mode(c: &mut Channel, mode: InstrumentFilterMode) {
+    match mode {
+        InstrumentFilterMode::Unchanged => {}
+        InstrumentFilterMode::LowPass => c.it_filter_hp = false,
+        InstrumentFilterMode::HighPass => c.it_filter_hp = true,
+    }
+}
+
 fn it_setup_filter(
     c: &mut Channel,
     rate: u32,
@@ -998,6 +1122,7 @@ pub struct Player {
     xm_global_volume: i32,
     initial_global_volume: u8,
     song_global_volume: u8,
+    rng: u32,
     visited: BTreeSet<(usize, u16)>,
     loop_states: BTreeMap<(usize, u16), Vec<u32>>,
 }
@@ -1106,6 +1231,7 @@ impl Player {
             xm_global_volume: 256,
             initial_global_volume,
             song_global_volume: initial_global_volume,
+            rng: 0x6D2B_79F5,
             visited: BTreeSet::new(),
             loop_states: BTreeMap::new(),
         };
@@ -3885,11 +4011,28 @@ impl Player {
                 if let Some(reso) = ins.filter_resonance {
                     c.it_resonance = reso;
                 }
+                apply_it_filter_mode(c, ins.filter_mode);
             }
         }
         let Some((sample, semis, gain_scale, mapped)) = self.resolve_note(inst, note) else {
             return;
         };
+        let pan_swing_setting = if self.module.format == ModuleFormat::It && inst != 0 {
+            self.module
+                .instruments
+                .get(inst as usize - 1)
+                .map(|ins| ins.pan_swing)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let pan_swing = if pan_swing_setting != 0 {
+            let r = random_i8(&mut self.rng) as i32;
+            ((r * pan_swing_setting as i32 * 4) / 128) as i16
+        } else {
+            0
+        };
+        self.channels[ch].sample = Some(sample);
 
         if let Some(pan) = self.bank[sample].pan {
             self.channels[ch].pan = pan;
@@ -3917,7 +4060,9 @@ impl Player {
         let instrument_changed = instrument != 0 && instrument != previous_instrument;
         let channel = &mut self.channels[ch];
         channel.note = note;
+        channel.panbrello_offset = 0;
         if is_it {
+            channel.pan_swing = pan_swing;
             channel.it_trigger_note = true;
             channel.it_filter_enabled = false;
             if it_inst_mode {
@@ -3947,6 +4092,10 @@ impl Player {
             channel.reset_it_fadeout();
         }
         channel.pitch = semis;
+        if is_it {
+            channel.auto_vib_pos = 0;
+            channel.auto_vib_depth = 0;
+        }
         channel.porta_target = None;
         channel.s3m_period = period;
         channel.s3m_target = None;
@@ -4136,6 +4285,7 @@ impl Player {
                     if let Some(reso) = ins.filter_resonance {
                         c.it_resonance = reso;
                     }
+                    apply_it_filter_mode(c, ins.filter_mode);
                 }
             }
         }
@@ -4239,8 +4389,13 @@ impl Player {
                 self.channels[ch].fast_ramp = true;
             }
             vol::SET_PAN => {
-                self.channels[ch].pan = param;
-                self.channels[ch].fast_ramp = true;
+                let c = &mut self.channels[ch];
+                c.pan = param;
+                c.fast_ramp = true;
+                if self.module.format == ModuleFormat::It {
+                    c.pan_swing = 0;
+                    c.panbrello_offset = 0;
+                }
             }
             vol::VIBRATO_SPEED => self.channels[ch].vib_speed = param,
             vol::VIBRATO_DEPTH => self.channels[ch].vib_depth = param,
@@ -4267,6 +4422,7 @@ impl Player {
     }
 
     fn apply_effect_tick0(&mut self, ch: usize, cell: Cell) {
+        self.channels[ch].tempo_slide_step = 0;
         let op = cell.effect.op;
         let param = cell.effect.param;
         self.channels[ch].effect = op;
@@ -4279,8 +4435,13 @@ impl Player {
             }
             fx::SET_PAN => {
                 if !self.module.quirks.mod_ignore_panning {
-                    self.channels[ch].pan = param;
-                    self.channels[ch].fast_ramp = true;
+                    let c = &mut self.channels[ch];
+                    c.pan = param;
+                    c.fast_ramp = true;
+                    if self.module.format == ModuleFormat::It {
+                        c.pan_swing = 0;
+                        c.panbrello_offset = 0;
+                    }
                 }
             }
             fx::SAMPLE_OFFSET => {
@@ -4292,7 +4453,9 @@ impl Player {
                 if param == 0 {
                     return;
                 }
-                if param < 0x20 {
+                if param < 0x20
+                    || matches!(self.module.format, ModuleFormat::S3m | ModuleFormat::It)
+                {
                     self.speed = param as u16;
                 } else if self.module.quirks.mod_pt_mode {
                     // ProTracker applies tempo changes after the first tick;
@@ -4300,6 +4463,22 @@ impl Player {
                     self.channels[ch].deferred_tempo = Some(param as u16);
                 } else {
                     self.tempo = param as u16;
+                }
+            }
+            fx::SET_TEMPO => {
+                let mut p = param;
+                if p != 0 {
+                    self.channels[ch].tempo_memory = p;
+                } else {
+                    p = self.channels[ch].tempo_memory;
+                }
+                if p >= 0x20 {
+                    self.tempo = (p as u16).clamp(32, 255);
+                } else if p != 0 {
+                    // OpenMPT SetTempo() slides once on each non-first tick.
+                    let step = (p & 0x0F) as i16;
+                    self.channels[ch].tempo_slide_step =
+                        if p & 0xF0 == 0x10 { step } else { -step };
                 }
             }
             fx::POSITION_JUMP => {
@@ -4337,6 +4516,15 @@ impl Player {
                 }
                 if depth != 0 {
                     self.channels[ch].trm_depth = depth;
+                }
+            }
+            fx::PANBRELLO => {
+                let (speed, depth) = (param >> 4, param & 0x0F);
+                if speed != 0 {
+                    self.channels[ch].panbrello_speed = speed;
+                }
+                if depth != 0 {
+                    self.channels[ch].panbrello_depth = depth;
                 }
             }
             fx::TREMOR => {
@@ -4478,12 +4666,38 @@ impl Player {
                 // S2x: set finetune.
             }
             0x3 => {
-                // S3x: set vibrato waveform.
-                self.channels[ch].xm_vib_type = x & 0x07;
+                // S3x: set vibrato waveform. IT ignores types above 3.
+                let is_it = matches!(self.module.format, ModuleFormat::It);
+                self.channels[ch].xm_vib_type = if is_it {
+                    if x < 4 {
+                        x
+                    } else {
+                        0
+                    }
+                } else {
+                    x & 0x03
+                };
             }
             0x4 => {
-                // S4x: set tremolo waveform.
-                self.channels[ch].xm_trem_type = x & 0x07;
+                // S4x: set tremolo waveform. IT ignores types above 3.
+                let is_it = matches!(self.module.format, ModuleFormat::It);
+                self.channels[ch].xm_trem_type = if is_it {
+                    if x < 4 {
+                        x
+                    } else {
+                        0
+                    }
+                } else {
+                    x & 0x03
+                };
+            }
+            0x5 => {
+                // S5x: set panbrello waveform and reset its position (IT).
+                if matches!(self.module.format, ModuleFormat::It) {
+                    let c = &mut self.channels[ch];
+                    c.panbrello_type = if x < 4 { x } else { 0 };
+                    c.panbrello_pos = 0;
+                }
             }
             0x6 => {
                 // S6x: delay the row by x additional ticks.
@@ -4534,11 +4748,16 @@ impl Player {
             }
             0x8 => {
                 let pan = ((x as u16 * 256 + 8) / 15).min(255) as u8;
+                let is_it = matches!(self.module.format, ModuleFormat::It);
                 let c = &mut self.channels[ch];
                 c.pan = pan;
                 c.xm_pan = pan as i32;
                 c.fast_ramp = true;
                 c.xm_fast_ramp = true;
+                if is_it {
+                    c.pan_swing = 0;
+                    c.panbrello_offset = 0;
+                }
             }
             0x9 => match x {
                 0x0 => self.channels[ch].xm_filter_enabled = false,
@@ -4640,9 +4859,20 @@ impl Player {
 
     fn tick_effects(&mut self, ch: usize, cyc: u16) {
         let moving = cyc > 0;
+        self.channels[ch].tremolo_delta = 0;
         if self.is_mod() {
             self.tick_effects_mod(ch, cyc, moving);
             return;
+        }
+
+        if moving
+            && matches!(self.module.format, ModuleFormat::S3m | ModuleFormat::It)
+            && self.channels[ch].effect == fx::SET_TEMPO
+        {
+            let step = self.channels[ch].tempo_slide_step;
+            if step != 0 {
+                self.tempo = (self.tempo as i32 + step as i32).clamp(32, 255) as u16;
+            }
         }
 
         if self.module.format == ModuleFormat::It && moving {
@@ -4665,6 +4895,8 @@ impl Player {
         }
         let mut extra = 0.0f64;
         let it_hertz = self.it_hertz();
+        let old_it_effects = self.module.quirks.it_old_effects;
+        let rng = &mut self.rng;
         self.channels[ch].it_vib_amount = 0;
         {
             let channel = &mut self.channels[ch];
@@ -4863,7 +5095,7 @@ impl Player {
                         }
                     }
                     if is_it && channel.s3m_period > 0.0 {
-                        let old = self.module.quirks.it_old_effects;
+                        let old = old_it_effects;
                         let first = cyc == 0;
                         let advance = !first || !old;
                         if advance {
@@ -4871,7 +5103,8 @@ impl Player {
                                 .vib_pos
                                 .wrapping_add(channel.vib_speed.wrapping_mul(4));
                         }
-                        let mut vdelta = IT_SINUS[channel.vib_pos as usize] as i32;
+                        let mut vdelta =
+                            it_vibrato_delta(channel.xm_vib_type, channel.vib_pos, rng);
                         if !old {
                             vdelta = -vdelta;
                         }
@@ -4885,6 +5118,33 @@ impl Player {
                             * channel.vib_depth as f64
                             * PORTA_UNIT;
                     }
+                }
+                fx::TREMOLO if is_it => {
+                    let raw = it_vibrato_delta(channel.xm_trem_type, channel.trm_pos, rng);
+                    channel.tremolo_delta = (raw * (channel.trm_depth as i32 * 4) / 32) as i16;
+                    if moving || !old_it_effects {
+                        channel.trm_pos = channel
+                            .trm_pos
+                            .wrapping_add(channel.trm_speed.wrapping_mul(4));
+                    }
+                }
+                fx::PANBRELLO if is_it => {
+                    let mut pdelta =
+                        it_vibrato_delta(channel.panbrello_type, channel.panbrello_pos, rng);
+                    if channel.panbrello_type == 3 {
+                        if channel.panbrello_pos == 0
+                            || channel.panbrello_pos >= channel.panbrello_speed
+                        {
+                            channel.panbrello_pos = 0;
+                            channel.panbrello_random_memory = pdelta as i8;
+                        }
+                        channel.panbrello_pos = channel.panbrello_pos.wrapping_add(1);
+                        pdelta = channel.panbrello_random_memory as i32;
+                    } else {
+                        channel.panbrello_pos =
+                            channel.panbrello_pos.wrapping_add(channel.panbrello_speed);
+                    }
+                    channel.panbrello_offset = pdelta as i8;
                 }
                 _ => {}
             }
@@ -5184,7 +5444,7 @@ impl Player {
         let (pan_pos, _) = step(&ins.panning_envelope, &mut channel.it_env_pos[1]);
         if let Some(envpos) = pan_pos {
             let e = env_value(&ins.panning_envelope, envpos, 64) - 32;
-            let mut pan = channel.pan as i32;
+            let mut pan = effective_pan(channel, true);
             if pan >= 128 {
                 pan += e * (256 - pan) / 32;
             } else {
@@ -5386,6 +5646,15 @@ impl Player {
     fn update_pitch(&mut self, ch: usize, extra: f64, cyc: u16) {
         let rate = self.config.sample_rate;
         let it_hertz = self.it_hertz();
+        let sample_index = self.channels[ch].sample;
+        let auto_vib = if self.module.format == ModuleFormat::It {
+            sample_index
+                .and_then(|i| self.module.samples.get(i))
+                .map(|s| s.auto_vibrato)
+                .unwrap_or_default()
+        } else {
+            openmodplug_core::AutoVibrato::default()
+        };
         let channel = &mut self.channels[ch];
         if !channel.voice.active {
             return;
@@ -5394,6 +5663,7 @@ impl Player {
             && channel.s3m_period > 0.0
         {
             let c5 = (channel.voice.c5_speed as u32).max(1);
+            let mut nperiod_frac = 0i32;
             let freq_fixed = if self.module.format == ModuleFormat::It && it_hertz {
                 let mut freq = channel.s3m_period as u32;
                 let arp = if channel.effect == fx::ARPEGGIO && channel.param != 0 {
@@ -5429,7 +5699,17 @@ impl Player {
                         false,
                     );
                 }
-                freq << 4
+                if auto_vib.depth != 0 && auto_vib.rate != 0 {
+                    nperiod_frac = it_apply_auto_vibrato(
+                        &mut freq,
+                        &mut channel.auto_vib_pos,
+                        &mut channel.auto_vib_depth,
+                        auto_vib,
+                        true,
+                        &mut self.rng,
+                    );
+                }
+                ((((freq as u64) << 8) + (nperiod_frac as u8 as u64)) >> 4) as u32
             } else {
                 let mut period = (channel.s3m_period as u32).max(1);
                 if self.module.format == ModuleFormat::It {
@@ -5464,11 +5744,22 @@ impl Player {
                             self.module.linear_slides,
                         );
                     }
+                    if auto_vib.depth != 0 && auto_vib.rate != 0 {
+                        nperiod_frac = it_apply_auto_vibrato(
+                            &mut period,
+                            &mut channel.auto_vib_pos,
+                            &mut channel.auto_vib_depth,
+                            auto_vib,
+                            false,
+                            &mut self.rng,
+                        );
+                    }
                 }
+                let denom = (period << 8) + nperiod_frac as u8 as u32;
                 if self.module.linear_slides {
-                    muldiv_unsigned(c5, 1712u32 << 12, period << 8)
+                    muldiv_unsigned(c5, 1712u32 << 12, denom)
                 } else {
-                    muldiv_unsigned(8363, 1712u32 << 12, period << 8)
+                    muldiv_unsigned(8363, 1712u32 << 12, denom)
                 }
             };
             let ratio = ((freq_fixed as u64) << 32) / ((rate as u64) << 4);
@@ -5535,7 +5826,7 @@ impl Player {
         let pan_value = if channel.it_env_pan >= 0 {
             channel.it_env_pan
         } else {
-            channel.pan as i32
+            effective_pan(channel, is_it)
         };
         let (new_left, new_right) = pan_gains(volume, pan_value as f32);
         apply_voice_gains(
@@ -5854,7 +6145,10 @@ fn apply_voice_gains(
 mod tests {
     use super::*;
     use alloc::vec;
-    use openmodplug_core::{EffectCommand, LoopMode, Pattern, Sample, SampleData, SampleLoop};
+    use openmodplug_core::{
+        EffectCommand, Envelope, EnvelopeNode, Instrument, LoopMode, NewNoteAction, Pattern,
+        Sample, SampleData, SampleLoop,
+    };
 
     fn config(interpolation: InterpolationMode) -> RenderConfig {
         RenderConfig {
@@ -6126,5 +6420,200 @@ mod tests {
         };
         let ratio = crossings(&high[256..]) as f64 / crossings(&low[256..]) as f64;
         assert!((ratio - 2.0).abs() < 0.06, "ratio {ratio}");
+    }
+
+    #[test]
+    fn nna_background_voice_clears_stale_channel_state() {
+        let mut module = test_module(1, &[]);
+        module.format = ModuleFormat::It;
+        module.instruments = vec![Instrument {
+            nna: NewNoteAction::Continue,
+            ..Default::default()
+        }];
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        {
+            let channel = &mut player.channels[0];
+            channel.instrument = 1;
+            channel.note = 60;
+            channel.voice.active = true;
+            channel.effect = fx::TREMOLO;
+            channel.param = 0x35;
+            channel.vol_col_op = 0x21;
+            channel.vol_col_param = 1;
+            channel.row_has_note = true;
+            channel.new_instrument = 1;
+            channel.it_vib_amount = 12;
+            channel.fast_ramp = true;
+            channel.tremor_off = true;
+            channel.tremor_count = 3;
+            channel.tremolo_delta = 17;
+            channel.xm_tremolo_delta = -9;
+            channel.it_trigger_note = true;
+            channel.porta_target = Some(1.0);
+            channel.s3m_target = Some(2.0);
+        }
+        player.check_nna_it(0, 0, 60);
+        assert_eq!(player.background.len(), 1);
+        let bg = &player.background[0];
+        assert!(bg.voice.active);
+        assert_eq!(bg.master_ch, 0);
+        assert_eq!(bg.instrument, 1);
+        assert_eq!(bg.note, 60);
+        assert_eq!(bg.effect, 0);
+        assert_eq!(bg.param, 0);
+        assert_eq!(bg.vol_col_op, 0);
+        assert_eq!(bg.vol_col_param, 0);
+        assert!(!bg.row_has_note);
+        assert_eq!(bg.new_instrument, 0);
+        assert_eq!(bg.it_vib_amount, 0);
+        assert!(!bg.fast_ramp);
+        assert!(!bg.tremor_off);
+        assert_eq!(bg.tremor_count, 0);
+        assert_eq!(bg.tremolo_delta, 0);
+        assert_eq!(bg.xm_tremolo_delta, 0);
+        assert!(!bg.it_trigger_note);
+        assert!(bg.porta_target.is_none());
+        assert!(bg.s3m_target.is_none());
+    }
+
+    #[test]
+    fn nna_background_voice_updates_filter_envelope() {
+        let mut module = test_module(1, &[]);
+        module.format = ModuleFormat::It;
+        module.instruments = vec![Instrument {
+            pitch_envelope: Envelope {
+                enabled: true,
+                is_filter: true,
+                nodes: vec![
+                    EnvelopeNode { tick: 0, value: 0 },
+                    EnvelopeNode { tick: 1, value: 32 },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        let mut bg = Channel::new(&ChannelSetting::default());
+        bg.master_ch = 0;
+        bg.instrument = 1;
+        bg.note = 60;
+        bg.it_cutoff = 64;
+        bg.it_trigger_note = true;
+        bg.voice.active = true;
+        bg.voice.len = 256;
+        bg.voice.c5_speed = 8363.0;
+        player.background.push(bg);
+
+        player.update_background_voices();
+        let first_mod = player.background[0].it_filter_env_mod;
+        let first_a0 = player.background[0].it_filter_a0;
+        assert!(player.background[0].it_filter_enabled);
+        assert!(!player.background[0].it_trigger_note);
+
+        player.update_background_voices();
+        assert_ne!(player.background[0].it_filter_env_mod, first_mod);
+        assert_ne!(player.background[0].it_filter_a0, first_a0);
+    }
+
+    #[test]
+    fn nna_background_voice_stops_at_zero_fadeout() {
+        let mut module = test_module(1, &[]);
+        module.format = ModuleFormat::It;
+        module.instruments = vec![Instrument::default()];
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        let mut bg = Channel::new(&ChannelSetting::default());
+        bg.master_ch = 0;
+        bg.instrument = 1;
+        bg.it_notefade = true;
+        bg.it_fadeout_vol = 0;
+        bg.it_fadeout_gain = 0;
+        bg.voice.active = true;
+        bg.voice.len = 256;
+        bg.voice.c5_speed = 8363.0;
+        player.background.push(bg);
+
+        player.update_background_voices();
+        assert!(!player.background[0].voice.active);
+    }
+
+    #[test]
+    fn it_filter_mode_sets_high_pass_flag() {
+        let mut channel = Channel::new(&ChannelSetting::default());
+        apply_it_filter_mode(&mut channel, InstrumentFilterMode::HighPass);
+        assert!(channel.it_filter_hp);
+        apply_it_filter_mode(&mut channel, InstrumentFilterMode::LowPass);
+        assert!(!channel.it_filter_hp);
+        apply_it_filter_mode(&mut channel, InstrumentFilterMode::HighPass);
+        apply_it_filter_mode(&mut channel, InstrumentFilterMode::Unchanged);
+        assert!(channel.it_filter_hp);
+    }
+
+    #[test]
+    fn it_tempo_slide_steps_on_non_first_ticks() {
+        let mut module = test_module(1, &[(0, effect_cell(fx::SET_TEMPO, 1))]);
+        module.format = ModuleFormat::It;
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        let _ = render_frames(&mut player, 960);
+        assert_eq!(player.tempo, 125);
+        let _ = render_frames(&mut player, 2);
+        assert_eq!(player.tempo, 124);
+    }
+
+    #[test]
+    fn it_sample_auto_vibrato_sweeps_in() {
+        let vib = openmodplug_core::AutoVibrato {
+            waveform: 0,
+            sweep: 109,
+            depth: 5,
+            rate: 13,
+        };
+        let mut pos = 0u32;
+        let mut depth = 0i32;
+        let mut period = 11827u32;
+        let mut rng = 0x6D2B_79F5u32;
+        for _ in 0..4 {
+            let frac =
+                it_apply_auto_vibrato(&mut period, &mut pos, &mut depth, vib, true, &mut rng);
+            assert_eq!(period, 11827);
+            assert_eq!(frac, 0);
+        }
+        let fifth = it_apply_auto_vibrato(&mut period, &mut pos, &mut depth, vib, true, &mut rng);
+        assert!(period > 11827);
+        assert!(fifth > 0);
+        assert_eq!(pos, 65);
+        assert_eq!(depth, 545);
+    }
+
+    #[test]
+    fn it_random_vibrato_and_auto_vibrato_use_the_prng() {
+        let mut rng = 0x6D2B_79F5u32;
+        let mut values = Vec::new();
+        for _ in 0..64 {
+            let delta = it_vibrato_delta(3, 0, &mut rng);
+            assert!((-64..=63).contains(&delta));
+            values.push(delta);
+        }
+        assert!(values.iter().any(|&value| value != values[0]));
+        assert_eq!(it_vibrato_delta(0, 64, &mut rng), IT_SINUS[64] as i32);
+        assert_eq!(it_vibrato_delta(1, 0, &mut rng), 64);
+        assert_eq!(it_vibrato_delta(2, 0, &mut rng), 64);
+        assert_eq!(it_vibrato_delta(2, 128, &mut rng), 0);
+
+        let vib = openmodplug_core::AutoVibrato {
+            waveform: 4,
+            sweep: 0,
+            depth: 5,
+            rate: 1,
+        };
+        let mut pos = 0u32;
+        let mut depth = 5 * 256;
+        let mut period = 11827u32;
+        let mut moved = false;
+        for _ in 0..16 {
+            let frac =
+                it_apply_auto_vibrato(&mut period, &mut pos, &mut depth, vib, true, &mut rng);
+            moved |= frac != 0 || period != 11827;
+        }
+        assert!(moved);
     }
 }

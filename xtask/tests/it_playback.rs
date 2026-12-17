@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use openmodplug::core_types::{Module, ModuleFormat, SampleData};
+use openmodplug::core_types::{
+    DuplicateCheckAction, DuplicateCheckType, Module, ModuleFormat, NewNoteAction, SampleData,
+};
 
 fn load(name: &str) -> Module {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -229,5 +231,65 @@ fn stereo_it_keeps_stereo_samples_and_panning_envelope() {
     assert!(
         nrmse(&left, &right) > 0.5,
         "left and right channels are too similar"
+    );
+}
+
+#[test]
+fn it_old_modplug_and_background_voice_fixtures_cover_playback_paths() {
+    let old_modplug = load("it_old_modplug_playback.it");
+    assert!(old_modplug.quirks.it_modplug_old);
+    let old_out = render(old_modplug.clone());
+    let old_rms = rms(&old_out, 0, old_out.len() / 2);
+    assert!(old_rms > 0.02);
+    let mut normal = old_modplug;
+    normal.quirks.it_modplug_old = false;
+    let normal_out = render(normal);
+    let normal_rms = rms(&normal_out, 0, normal_out.len() / 2);
+    assert!(
+        normal_rms > old_rms * 1.3,
+        "old ModPlug mix level did not change output: old {old_rms}, normal {normal_rms}"
+    );
+
+    let nna = load("it_nna_background_voice.it");
+    let nna_ins = &nna.instruments[0];
+    assert_eq!(nna_ins.nna, NewNoteAction::Continue);
+    assert!(nna_ins.pitch_envelope.enabled && nna_ins.pitch_envelope.is_filter);
+    let nna_out = render(nna.clone());
+    let nna_rms = rms(&nna_out, 0, nna_out.len() / 2);
+    assert!(nna_rms > 0.005, "NNA fixture rms is only {nna_rms}");
+    let mut cut = nna;
+    cut.instruments[0].nna = NewNoteAction::Cut;
+    let cut_out = render(cut);
+    let difference = nrmse(&nna_out, &cut_out);
+    assert!(
+        difference > 0.05,
+        "NNA Continue background voice changed output by only {difference} nrmse"
+    );
+
+    let fade = load("it_nna_note_fade_background.it");
+    assert_eq!(fade.instruments[0].nna, NewNoteAction::NoteFade);
+    assert!(fade.instruments[0].fadeout > 0);
+    let fade_out = render(fade.clone());
+    let mut cut = fade;
+    cut.instruments[0].nna = NewNoteAction::Cut;
+    let cut_out = render(cut);
+    let difference = nrmse(&fade_out, &cut_out);
+    assert!(
+        difference > 0.03,
+        "NNA NoteFade background voice changed output by only {difference} nrmse"
+    );
+
+    let dna = load("it_dna_background_voice.it");
+    assert_eq!(dna.instruments[0].nna, NewNoteAction::Continue);
+    assert_eq!(dna.instruments[0].dct, DuplicateCheckType::Note);
+    assert_eq!(dna.instruments[0].dca, DuplicateCheckAction::NoteFade);
+    let dna_out = render(dna.clone());
+    let mut no_dna = dna;
+    no_dna.instruments[0].dct = DuplicateCheckType::Off;
+    let no_dna_out = render(no_dna);
+    let difference = nrmse(&dna_out, &no_dna_out);
+    assert!(
+        difference > 0.03,
+        "DNA background voice check changed output by only {difference} nrmse"
     );
 }

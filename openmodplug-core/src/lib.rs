@@ -207,12 +207,22 @@ pub struct EffectCommand {
 // Instruments & envelopes
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InstrumentFilterMode {
+    #[default]
+    Unchanged,
+    LowPass,
+    HighPass,
+}
+
 #[derive(Debug, Clone)]
 pub struct Instrument {
     pub name: String,
     pub fadeout: u16,
     pub global_volume: u8, // 0..=128
     pub default_pan: Option<u8>,
+    /// IT instrument random pan swing (0..=64).
+    pub pan_swing: u8,
     pub nna: NewNoteAction,
     pub dct: DuplicateCheckType,
     pub dca: DuplicateCheckAction,
@@ -220,6 +230,7 @@ pub struct Instrument {
     pub pitch_pan_center: u8,
     pub filter_cutoff: Option<u8>,    // 0..=127
     pub filter_resonance: Option<u8>, // 0..=127
+    pub filter_mode: InstrumentFilterMode,
     /// Maps note index (0..120) -> (transposed_note, 1-based sample_index)
     pub note_sample_map: [(u8, u16); 120],
     pub volume_envelope: Envelope,
@@ -235,6 +246,7 @@ impl Default for Instrument {
             fadeout: 0,
             global_volume: 128,
             default_pan: None,
+            pan_swing: 0,
             nna: NewNoteAction::default(),
             dct: DuplicateCheckType::default(),
             dca: DuplicateCheckAction::default(),
@@ -242,6 +254,7 @@ impl Default for Instrument {
             pitch_pan_center: 128,
             filter_cutoff: None,
             filter_resonance: None,
+            filter_mode: InstrumentFilterMode::Unchanged,
             note_sample_map: [(0, 0); 120],
             volume_envelope: Envelope::default(),
             panning_envelope: Envelope::default(),
@@ -317,6 +330,7 @@ pub struct Sample {
     pub finetune: i8,      // XM finetune (-128..=127)
     pub loop_info: Option<SampleLoop>,
     pub sustain_loop: Option<SampleLoop>,
+    pub auto_vibrato: AutoVibrato,
     pub data: SampleData,
 }
 
@@ -333,6 +347,7 @@ impl Default for Sample {
             finetune: 0,
             loop_info: None,
             sustain_loop: None,
+            auto_vibrato: AutoVibrato::default(),
             data: SampleData::Mono8(Vec::new()),
         }
     }
@@ -415,6 +430,10 @@ pub mod effect {
     pub const GLOBAL_VOL_SLIDE: u8 = 0x83;
     pub const CHANNEL_VOLUME: u8 = 0x84;
     pub const CHANNEL_VOL_SLIDE: u8 = 0x85;
+    /// IT/S3M `Txx`: sets tempo, or slides tempo when `xx < 0x20`.
+    pub const SET_TEMPO: u8 = 0x86;
+    /// IT `Yxy`: panbrello speed/depth memory.
+    pub const PANBRELLO: u8 = 0x87;
 }
 
 /// Canonical opcodes stored in [`VolumeCommand::op`] (XM volume column).

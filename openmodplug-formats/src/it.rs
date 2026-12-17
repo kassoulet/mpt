@@ -3,9 +3,9 @@
 use alloc::{string::String, vec, vec::Vec};
 use openmodplug_core::{
     effect as fx, volume as vol, Cell, ChannelSetting, DuplicateCheckAction, DuplicateCheckType,
-    EffectCommand, Envelope, EnvelopeNode, Instrument, LoopMode, Module, ModuleFormat,
-    NewNoteAction, Note, OrderEntry, Pattern, PlaybackQuirks, Sample, SampleData, SampleLoop,
-    VolumeCommand,
+    EffectCommand, Envelope, EnvelopeNode, Instrument, InstrumentFilterMode, LoopMode, Module,
+    ModuleFormat, NewNoteAction, Note, OrderEntry, Pattern, PlaybackQuirks, Sample, SampleData,
+    SampleLoop, VolumeCommand,
 };
 
 use crate::{read_u16_le, read_u32_le, text, FormatError};
@@ -111,6 +111,7 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
     // Determine whether OpenMPT plays this file in frequency (Hertz) or
     // period domain. Mirrors the version checks in UpgradeModule.cpp.
     let reserved = read_u32_le(data, 60);
+    let is_mptm = is_mptm_file(data, cwtv);
     let mut saved_version: u32 = 0;
     let mut schism_offset: Option<u32> = None;
     if cwtv & 0xF000 == 0x5000 {
@@ -128,7 +129,9 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
             cwtv.wrapping_sub(0x1050) as u32
         });
     }
-    let mut it_periods_are_hertz = if let Some(offset) = schism_offset {
+    let mut it_periods_are_hertz = if is_mptm {
+        true
+    } else if let Some(offset) = schism_offset {
         if linear_slides {
             offset >= 1916
         } else {
@@ -146,17 +149,19 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
     let instrument_mode = flags & 0x0004 != 0;
     // Old ModPlug/OpenMPT IT fingerprints that libopenmpt treats as
     // ModPlug-made. It resets playback behaviours and uses original mix
-    // levels for these files.
-    let it_modplug_old = cwtv == 0x0888
-        || cmwt == 0x0888
-        || (cwtv == 0x0217 && cmwt == 0x0200 && reserved == 0)
-        || (cwtv == 0x0214 && cmwt == 0x0202 && reserved == 0)
-        || (cwtv == 0x0300
-            && cmwt == 0x0300
-            && reserved == 0
-            && ordnum == 256
-            && sep == 128
-            && data[53] == 0);
+    // levels for these files. MPTM files share the IT header fields but are
+    // not ModPlug IT files.
+    let it_modplug_old = !is_mptm
+        && (cwtv == 0x0888
+            || cmwt == 0x0888
+            || (cwtv == 0x0217 && cmwt == 0x0200 && reserved == 0)
+            || (cwtv == 0x0214 && cmwt == 0x0202 && reserved == 0)
+            || (cwtv == 0x0300
+                && cmwt == 0x0300
+                && reserved == 0
+                && ordnum == 256
+                && sep == 128
+                && data[53] == 0));
     if it_modplug_old {
         it_old_effects = false;
         it_compatible_gxx = false;
@@ -250,6 +255,8 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
             &mut global_after_ext,
             &mut mix_after_ext,
             &mut extra_channels,
+            &mut it_periods_are_hertz,
+            is_mptm,
         );
     }
     channels = channels.clamp(1, MAX_CHANNELS);
@@ -375,6 +382,14 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
         midi_sfx,
         midi_zxx,
     })
+}
+
+fn is_mptm_file(data: &[u8], cwtv: u16) -> bool {
+    if cwtv <= 0x888 || cwtv > 0x0FFF || data.len() < 0x104 {
+        return false;
+    }
+    let start = read_u32_le(data, data.len() - 4) as usize;
+    start >= 0x100 && start + 3 <= data.len() && &data[start..start + 3] == b"228"
 }
 
 fn default_midi_macros() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
@@ -504,6 +519,7 @@ fn parse_new_instrument(bytes: &[u8], data: &[u8], pos: usize, sample_count: usi
         fadeout: (read_u16_le(base, 20) as u32 * 32).min(u16::MAX as u32) as u16,
         global_volume: ((gbv / 2) * 2).min(128),
         default_pan,
+        pan_swing: base[27].min(64),
         nna: map_nna(base[17]),
         dct: map_dct(base[18]),
         dca: map_dca(base[19]),
@@ -647,6 +663,17 @@ fn parse_sample(data: &[u8], h: &[u8], cwtv: u16) -> (Sample, usize) {
     let sus_begin = read_u32_le(h, 64);
     let sus_end_in = read_u32_le(h, 68);
     let ptr = read_u32_le(h, 72) as usize;
+    let vib_rate = h.get(76).copied().unwrap_or(0);
+    let vib_depth = h.get(77).copied().unwrap_or(0) & 0x7F;
+    let vib_sweep = h.get(78).copied().unwrap_or(0);
+    let vib_type = h.get(79).copied().unwrap_or(0);
+    const IT_VIB_TO_XM: [u8; 8] = [0, 3, 1, 4, 2, 0, 0, 0];
+    let auto_vibrato = openmodplug_core::AutoVibrato {
+        waveform: IT_VIB_TO_XM[(vib_type & 7) as usize],
+        sweep: vib_sweep,
+        depth: vib_depth,
+        rate: vib_rate,
+    };
 
     let c5_speed = if c5_in == 0 { 8363 } else { c5_in.max(256) };
     let default_pan = if dfp & 0x80 != 0 {
@@ -708,6 +735,7 @@ fn parse_sample(data: &[u8], h: &[u8], cwtv: u16) -> (Sample, usize) {
         finetune: 0,
         loop_info,
         sustain_loop,
+        auto_vibrato,
         data: sample_data,
     };
     (sample, end)
@@ -1382,7 +1410,7 @@ fn map_it_effect(raw_command: u8, param: u8) -> EffectCommand {
             param,
         },
         b'T' => EffectCommand {
-            op: fx::SPEED_TEMPO,
+            op: fx::SET_TEMPO,
             param,
         },
         b'V' => EffectCommand {
@@ -1395,6 +1423,10 @@ fn map_it_effect(raw_command: u8, param: u8) -> EffectCommand {
         },
         b'X' => EffectCommand {
             op: fx::SET_PAN,
+            param,
+        },
+        b'Y' => EffectCommand {
+            op: fx::PANBRELLO,
             param,
         },
         _ => EffectCommand { op: letter, param },
@@ -1535,6 +1567,11 @@ fn apply_xtpm_field(ins: &mut Instrument, code: &[u8], field: &[u8]) {
             let v = read_sized_le(field, 4);
             ins.default_pan = Some(v.min(255) as u8);
         }
+        b"..SP" => {
+            if let Some(&b) = field.first() {
+                ins.pan_swing = b.min(64);
+            }
+        }
         b".ANN" => {
             if let Some(&b) = field.first() {
                 ins.nna = map_nna(b);
@@ -1568,6 +1605,15 @@ fn apply_xtpm_field(ins: &mut Instrument, code: &[u8], field: &[u8]) {
         b".RFI" => {
             if let Some(&b) = field.first() {
                 ins.filter_resonance = if b & 0x80 != 0 { Some(b & 0x7F) } else { None };
+            }
+        }
+        b"..MF" => {
+            if let Some(&b) = field.first() {
+                ins.filter_mode = match b {
+                    0 => InstrumentFilterMode::LowPass,
+                    1 => InstrumentFilterMode::HighPass,
+                    _ => InstrumentFilterMode::Unchanged,
+                };
             }
         }
         b".SLV" => update_env_loop(&mut ins.volume_envelope, field, true, false),
@@ -1617,6 +1663,7 @@ fn update_env_loop(env: &mut Envelope, field: &[u8], start: bool, sustain: bool)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_stpm(
     data: &[u8],
     start: usize,
@@ -1625,6 +1672,8 @@ fn parse_stpm(
     global_volume: &mut u8,
     mix_volume: &mut u8,
     extra_channels: &mut [(u8, u8)],
+    periods_are_hertz: &mut bool,
+    is_mptm: bool,
 ) {
     let mut pos = start;
     while pos + 6 <= data.len() {
@@ -1669,6 +1718,11 @@ fn parse_stpm(
                     let pan = field[i * 2];
                     let vol = field[i * 2 + 1];
                     extra_channels[i] = (pan, vol);
+                }
+            }
+            b".FSM" if is_mptm => {
+                if let Some(&flags) = field.first() {
+                    *periods_are_hertz = flags & 0x80 != 0;
                 }
             }
             _ => {}
@@ -1746,5 +1800,62 @@ mod tests {
             assert!(quirks.it_periods_are_hertz, "{label}");
             assert!(quirks.it_extended_filter_range, "{label}");
         }
+    }
+
+    #[test]
+    fn mptm_trailer_detection_and_tempo_mapping() {
+        let mut data = vec![0u8; 0x120];
+        let marker = 0x110usize;
+        data[marker..marker + 3].copy_from_slice(b"228");
+        data[0x11c..0x120].copy_from_slice(&(marker as u32).to_le_bytes());
+        assert!(is_mptm_file(&data, 0x0891));
+        assert!(!is_mptm_file(&data, 0x0888));
+        assert!(!is_mptm_file(&data, 0x0214));
+
+        let effect = map_it_effect(b'T', 1);
+        assert_eq!(effect.op, fx::SET_TEMPO);
+        assert_eq!(effect.param, 1);
+    }
+
+    #[test]
+    fn xtpm_filter_mode_and_it_sample_auto_vibrato_parse() {
+        let mut ins = Instrument::default();
+        for (raw, mode) in [
+            (0, InstrumentFilterMode::LowPass),
+            (1, InstrumentFilterMode::HighPass),
+            (0xFF, InstrumentFilterMode::Unchanged),
+        ] {
+            apply_xtpm_field(&mut ins, b"..MF", &[raw]);
+            assert_eq!(ins.filter_mode, mode);
+        }
+
+        let mut header = vec![0u8; 80];
+        header[0..4].copy_from_slice(b"IMPS");
+        header[76] = 13;
+        header[77] = 5;
+        header[78] = 109;
+        header[79] = 2;
+        let (sample, _) = parse_sample(&[], &header, 0x0214);
+        assert_eq!(sample.auto_vibrato.rate, 13);
+        assert_eq!(sample.auto_vibrato.depth, 5);
+        assert_eq!(sample.auto_vibrato.sweep, 109);
+        assert_eq!(sample.auto_vibrato.waveform, 1);
+
+        let mut instrument = vec![0u8; 554];
+        instrument[0..4].copy_from_slice(b"IMPI");
+        instrument[27] = 64;
+        let parsed = parse_new_instrument(&instrument, &instrument, 0, 1);
+        assert_eq!(parsed.pan_swing, 64);
+        instrument[27] = 99;
+        let parsed = parse_new_instrument(&instrument, &instrument, 0, 1);
+        assert_eq!(parsed.pan_swing, 64);
+        apply_xtpm_field(&mut ins, b"..SP", &[64]);
+        assert_eq!(ins.pan_swing, 64);
+        apply_xtpm_field(&mut ins, b"..SP", &[200]);
+        assert_eq!(ins.pan_swing, 64);
+
+        let effect = map_it_effect(b'Y', 0x48);
+        assert_eq!(effect.op, fx::PANBRELLO);
+        assert_eq!(effect.param, 0x48);
     }
 }

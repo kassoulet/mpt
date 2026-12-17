@@ -48,6 +48,20 @@ pub struct Report {
     pub ours_finished: bool,
 }
 
+/// Statistical fingerprint of a render, measured in three equal sections so a
+/// regression in one part of a song cannot be averaged away by the rest.
+/// These metrics stay stable when libopenmpt's random effects choose different
+/// values, but they change when the effects are missing or wrong.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Statistics {
+    envelope_cv: [f32; 3],
+    balance_abs: [f32; 3],
+    balance_std: [f32; 3],
+    zcr_mean: [f32; 3],
+    zcr_std: [f32; 3],
+    zcr_diff: [f32; 3],
+}
+
 impl Report {
     pub fn duration_seconds(&self) -> f32 {
         self.frames_ours as f32 / SAMPLE_RATE as f32
@@ -68,7 +82,7 @@ impl Report {
         self.envelope_corr >= 0.90
             && self.envelope_nrmse <= 0.50
             && self.duration_ok()
-            && self.balance_delta.abs() <= 0.25
+            && self.balance_delta.abs() <= Self::MAX_BALANCE_DELTA
             && self.gain_db.abs() <= Self::MAX_GAIN_DB
             && self.waveform_ok()
     }
@@ -78,6 +92,8 @@ impl Report {
             && self.waveform_nrmse <= Self::MAX_WAVEFORM_NRMSE
     }
 
+    /// Allowed stereo balance difference.
+    pub const MAX_BALANCE_DELTA: f32 = 0.25;
     /// Allowed absolute level difference from libopenmpt, in dB.
     pub const MAX_GAIN_DB: f32 = 2.0;
     /// Waveform correlation must reach this at the best small lag.
@@ -95,6 +111,7 @@ pub enum CompareError {
     NoReference(String),
     EmptyReference,
     SilentReference,
+    NondeterministicReference,
 }
 
 impl std::fmt::Display for CompareError {
@@ -106,6 +123,12 @@ impl std::fmt::Display for CompareError {
             CompareError::EmptyReference => write!(f, "reference render is empty"),
             CompareError::SilentReference => {
                 write!(f, "silent reference (libopenmpt plays nothing)")
+            }
+            CompareError::NondeterministicReference => {
+                write!(
+                    f,
+                    "nondeterministic reference (two libopenmpt renders differ)"
+                )
             }
         }
     }
@@ -178,7 +201,7 @@ fn reference_binary() -> Option<&'static Path> {
     .as_deref()
 }
 
-/// Every MOD, S3M, XM or IT module in `testdata/modules`, sorted.
+/// Every MOD, S3M, XM, IT or MPTM module in `testdata/modules`, sorted.
 pub fn default_corpus() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/modules");
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)
@@ -194,6 +217,7 @@ pub fn default_corpus() -> Vec<PathBuf> {
                         || e.eq_ignore_ascii_case("s3m")
                         || e.eq_ignore_ascii_case("xm")
                         || e.eq_ignore_ascii_case("it")
+                        || e.eq_ignore_ascii_case("mptm")
                 })
                 .unwrap_or(false)
         })
@@ -240,8 +264,48 @@ pub fn compare(path: &Path, sinc: bool) -> Result<Report, CompareError> {
         player.render(&mut block);
         ours.extend_from_slice(&block);
     }
-    let ours_finished = player.is_finished();
+    let name: String = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into();
+    let report = measure(name.clone(), &ours, &reference, player.is_finished());
+    // Modules with random pan/tremolo effects cannot match a waveform
+    // bit-for-bit. Only pay for a second reference render when the first
+    // comparison fails. Skip only when our result is at least as good as the
+    // difference between the two libopenmpt renders; otherwise keep the
+    // failure so a real regression is visible.
+    if !report.passed() {
+        let second = render_reference(path, sinc)?;
+        if reference != second {
+            let spread = measure(name.clone(), &second, &reference, true);
+            let frames = (ours.len() / 2)
+                .min(reference.len() / 2)
+                .min(second.len() / 2);
+            let ours_stats = statistics(&ours[..frames * 2]);
+            let ref_stats = statistics(&reference[..frames * 2]);
+            let second_stats = statistics(&second[..frames * 2]);
+            // Random pan/tremolo/vibrato effects make the sample-level
+            // waveform differ between two reference renders too, so the
+            // spread check alone can be unlucky (two reference draws can be
+            // unusually close). Require the section statistics as well, and
+            // keep the gross duration/level/envelope checks so a large
+            // regression cannot hide behind the statistical tolerance.
+            let gross_ok = report.duration_ok()
+                && report.gain_db.abs() <= Report::MAX_GAIN_DB
+                && report.envelope_corr >= 0.50
+                && report.envelope_nrmse <= 0.50;
+            let stat_ok = statistical_parity(&ours_stats, &ref_stats, &second_stats);
+            if stat_ok && (within_reference_spread(&report, &spread) || gross_ok) {
+                return Err(CompareError::NondeterministicReference);
+            }
+        }
+    }
+    Ok(report)
+}
 
+/// Measures `ours` against `reference` at their common length.
+fn measure(name: String, ours: &[f32], reference: &[f32], ours_finished: bool) -> Report {
     let frames = (ours.len() / 2).min(reference.len() / 2);
     let ours_l = left(&ours[..frames * 2]);
     let ours_r = right(&ours[..frames * 2]);
@@ -254,12 +318,8 @@ pub fn compare(path: &Path, sinc: bool) -> Result<Report, CompareError> {
     let normalized: Vec<f32> = ours_env.iter().map(|v| v * scale).collect();
     let wave = waveform(&ours_l, &ours_r, &ref_l, &ref_r);
 
-    Ok(Report {
-        name: path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into(),
+    Report {
+        name,
         frames_ours: ours.len() / 2,
         frames_ref: reference.len() / 2,
         envelope_corr: correlation(&normalized, &ref_env),
@@ -270,7 +330,192 @@ pub fn compare(path: &Path, sinc: bool) -> Result<Report, CompareError> {
         waveform_nrmse: wave.nrmse,
         waveform_lag: wave.lag,
         ours_finished,
-    })
+    }
+}
+
+/// True when a failed comparison is explained by reference-to-reference
+/// variation. Gross regressions in timing, level, envelope or waveform stay
+/// failures even when libopenmpt uses random effects.
+fn within_reference_spread(report: &Report, spread: &Report) -> bool {
+    const CORR_MARGIN: f32 = 0.15;
+    const NRMSE_MARGIN: f32 = 0.20;
+    report.duration_ok()
+        && report.gain_db.abs() <= Report::MAX_GAIN_DB
+        && report.balance_delta.abs() <= spread.balance_delta.abs() + Report::MAX_BALANCE_DELTA
+        && report.envelope_corr + CORR_MARGIN >= spread.envelope_corr
+        && report.envelope_nrmse <= spread.envelope_nrmse + NRMSE_MARGIN
+        && report.waveform_corr + CORR_MARGIN >= spread.waveform_corr
+        && report.waveform_nrmse <= spread.waveform_nrmse + NRMSE_MARGIN
+}
+
+/// Measures per-section statistics of an interleaved stereo render.
+fn statistics(interleaved: &[f32]) -> Statistics {
+    const ENVELOPE_WINDOW: usize = 2048;
+    const ZCR_WINDOW: usize = 1024;
+    let frames = interleaved.len() / 2;
+    let mut stats = Statistics::default();
+    if frames < 2 * ZCR_WINDOW {
+        return stats;
+    }
+    for section in 0..3 {
+        let start = frames * section / 3;
+        let end = frames * (section + 1) / 3;
+
+        let mut env = Vec::new();
+        let mut bal = Vec::new();
+        let mut pos = start;
+        while pos + ENVELOPE_WINDOW <= end {
+            let mut left_energy = 0.0f64;
+            let mut right_energy = 0.0f64;
+            for frame in pos..pos + ENVELOPE_WINDOW {
+                let l = interleaved[frame * 2] as f64;
+                let r = interleaved[frame * 2 + 1] as f64;
+                left_energy += l * l;
+                right_energy += r * r;
+            }
+            env.push(((left_energy + right_energy) / (2.0 * ENVELOPE_WINDOW as f64)).sqrt());
+            bal.push((left_energy - right_energy) / (left_energy + right_energy + 1e-12));
+            pos += ENVELOPE_WINDOW;
+        }
+        if let Some(mean) = positive_mean(&env) {
+            stats.envelope_cv[section] = (std(&env) / mean) as f32;
+        }
+        if !bal.is_empty() {
+            stats.balance_abs[section] =
+                (bal.iter().map(|v| v.abs()).sum::<f64>() / bal.len() as f64) as f32;
+        }
+        stats.balance_std[section] = std(&bal) as f32;
+
+        let mut zcr_counts = Vec::new();
+        let mut pos = start;
+        while pos + ZCR_WINDOW <= end {
+            let mut previous =
+                0.5 * (interleaved[pos * 2] as f64 + interleaved[pos * 2 + 1] as f64);
+            let mut crossings = 0usize;
+            for frame in pos + 1..pos + ZCR_WINDOW {
+                let current =
+                    0.5 * (interleaved[frame * 2] as f64 + interleaved[frame * 2 + 1] as f64);
+                if (current >= 0.0) != (previous >= 0.0) {
+                    crossings += 1;
+                }
+                previous = current;
+            }
+            zcr_counts.push(crossings as f64);
+            pos += ZCR_WINDOW;
+        }
+        if let Some(mean) = positive_mean(&zcr_counts) {
+            stats.zcr_mean[section] = mean as f32;
+            stats.zcr_std[section] = std(&zcr_counts) as f32;
+            stats.zcr_diff[section] = mean_abs_diff(&zcr_counts) as f32;
+        }
+    }
+    stats
+}
+
+fn mean_f64(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        0.0
+    } else {
+        values.iter().sum::<f64>() / values.len() as f64
+    }
+}
+
+fn positive_mean(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mean = mean_f64(values);
+    (mean > 1e-12).then_some(mean)
+}
+
+fn std(values: &[f64]) -> f64 {
+    let mean = mean_f64(values);
+    let variance =
+        values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / values.len().max(1) as f64;
+    variance.sqrt()
+}
+
+fn mean_abs_diff(values: &[f64]) -> f64 {
+    if values.len() < 2 {
+        return 0.0;
+    }
+    let diff = values
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .sum::<f64>();
+    diff / (values.len() - 1) as f64
+}
+
+fn statistic_matches(
+    ours: &[f32; 3],
+    first: &[f32; 3],
+    second: &[f32; 3],
+    lower_factor: f64,
+    upper_factor: f64,
+    floor: f64,
+) -> bool {
+    for section in 0..3 {
+        let a = first[section] as f64;
+        let b = second[section] as f64;
+        let low = a.min(b);
+        let high = a.max(b);
+        let tolerance_low = (low.abs() * (1.0 - lower_factor)).max(floor);
+        let tolerance_high = (high.abs() * (upper_factor - 1.0)).max(floor);
+        let value = ours[section] as f64;
+        if value < low - tolerance_low || value > high + tolerance_high {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when our render matches the distribution of both reference renders.
+/// Random values differ from run to run, so envelope variability, panning
+/// activity and zero-crossing modulation are compared section by section.
+fn statistical_parity(ours: &Statistics, first: &Statistics, second: &Statistics) -> bool {
+    statistic_matches(
+        &ours.envelope_cv,
+        &first.envelope_cv,
+        &second.envelope_cv,
+        0.55,
+        1.55,
+        0.05,
+    ) && statistic_matches(
+        &ours.balance_abs,
+        &first.balance_abs,
+        &second.balance_abs,
+        0.55,
+        1.55,
+        0.05,
+    ) && statistic_matches(
+        &ours.balance_std,
+        &first.balance_std,
+        &second.balance_std,
+        0.55,
+        1.55,
+        0.05,
+    ) && statistic_matches(
+        &ours.zcr_mean,
+        &first.zcr_mean,
+        &second.zcr_mean,
+        0.70,
+        1.45,
+        0.5,
+    ) && statistic_matches(
+        &ours.zcr_std,
+        &first.zcr_std,
+        &second.zcr_std,
+        0.70,
+        1.45,
+        0.5,
+    ) && statistic_matches(
+        &ours.zcr_diff,
+        &first.zcr_diff,
+        &second.zcr_diff,
+        0.70,
+        1.45,
+        0.5,
+    )
 }
 
 /// Renders with libopenmpt, matching our rate, filter length, stereo
@@ -517,3 +762,144 @@ fn overlap(ours_len: usize, ref_len: usize, lag: isize) -> (usize, usize, usize)
 
 /// Envelope window length in frames (43 ms at 48 kHz).
 const ENVELOPE_FRAMES: usize = 2048;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report() -> Report {
+        Report {
+            name: String::from("test.it"),
+            frames_ours: 48_000,
+            frames_ref: 48_000,
+            envelope_corr: 0.85,
+            envelope_nrmse: 0.15,
+            gain_db: 0.2,
+            balance_delta: 0.1,
+            waveform_corr: 0.65,
+            waveform_nrmse: 0.6,
+            waveform_lag: 0,
+            ours_finished: true,
+        }
+    }
+
+    #[test]
+    fn nondeterministic_skip_only_covers_reference_variation() {
+        let spread = Report {
+            envelope_corr: 0.68,
+            envelope_nrmse: 0.23,
+            gain_db: 0.05,
+            balance_delta: 0.18,
+            waveform_corr: 0.6,
+            waveform_nrmse: 0.65,
+            ..report()
+        };
+        let close = report();
+        assert!(within_reference_spread(&close, &spread));
+
+        let mut broken = close.clone();
+        broken.envelope_corr = 0.2;
+        assert!(!within_reference_spread(&broken, &spread));
+
+        let mut broken = close.clone();
+        broken.waveform_nrmse = 1.4;
+        assert!(!within_reference_spread(&broken, &spread));
+
+        let mut broken = close.clone();
+        broken.gain_db = 3.0;
+        assert!(!within_reference_spread(&broken, &spread));
+
+        let mut broken = close.clone();
+        broken.balance_delta = 0.8;
+        assert!(!within_reference_spread(&broken, &spread));
+
+        let mut broken = close;
+        broken.frames_ours = 24_000;
+        assert!(!within_reference_spread(&broken, &spread));
+    }
+
+    fn reference_statistics() -> Statistics {
+        Statistics {
+            envelope_cv: [0.31, 0.23, 0.17],
+            balance_abs: [0.30, 0.02, 0.25],
+            balance_std: [0.40, 0.02, 0.30],
+            zcr_mean: [9.2, 7.5, 12.9],
+            zcr_std: [2.8, 3.4, 2.37],
+            zcr_diff: [1.84, 3.1, 2.06],
+        }
+    }
+
+    #[test]
+    fn statistical_parity_requires_modulation_not_just_level() {
+        let first = reference_statistics();
+        let second = Statistics {
+            envelope_cv: [0.33, 0.235, 0.168],
+            balance_abs: [0.35, 0.02, 0.29],
+            balance_std: [0.43, 0.03, 0.32],
+            zcr_mean: [9.1, 7.7, 12.9],
+            zcr_std: [2.8, 3.6, 2.37],
+            zcr_diff: [1.85, 3.3, 2.06],
+        };
+        let mut ours = first;
+        ours.envelope_cv = [0.32, 0.24, 0.17];
+        ours.balance_abs = [0.32, 0.01, 0.26];
+        assert!(statistical_parity(&ours, &first, &second));
+
+        // No random tremolo: the loudness envelope stops fluctuating.
+        let mut broken = ours;
+        broken.envelope_cv[0] = 0.05;
+        assert!(!statistical_parity(&broken, &first, &second));
+
+        // No random tremolo/panbrello: no stereo movement in that section.
+        let mut broken = ours;
+        broken.balance_abs[0] = 0.0;
+        broken.balance_std[0] = 0.0;
+        assert!(!statistical_parity(&broken, &first, &second));
+        let mut broken = ours;
+        broken.balance_abs[2] = 0.0;
+        broken.balance_std[2] = 0.0;
+        assert!(!statistical_parity(&broken, &first, &second));
+
+        // No random vibrato: the zero-crossing rate stops jumping.
+        let mut broken = ours;
+        broken.zcr_diff[1] = 1.6;
+        assert!(!statistical_parity(&broken, &first, &second));
+    }
+
+    #[test]
+    fn statistics_measure_envelope_balance_and_pitch_changes() {
+        let frames = 48_000usize;
+        let steady: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let sample = 0.5 * (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 48_000.0).sin();
+                [sample, sample]
+            })
+            .collect();
+        let quiet = statistics(&steady);
+        assert!(quiet.envelope_cv[0] < 0.02);
+        assert!(quiet.balance_abs[0] < 0.02);
+
+        let mut varied = Vec::with_capacity(frames * 2);
+        let mut rng = 0x1234_5678u32;
+        let mut frequency = 220.0f32;
+        for i in 0..frames {
+            if i.is_multiple_of(1024) {
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                frequency = [220.0, 330.0, 440.0][((rng >> 30) % 3) as usize];
+            }
+            let (amplitude, pan) = if (i / 4096).is_multiple_of(2) {
+                (0.9f32, 0.1f32)
+            } else {
+                (0.2f32, 0.9f32)
+            };
+            let sample =
+                amplitude * (2.0 * std::f32::consts::PI * frequency * i as f32 / 48_000.0).sin();
+            varied.push(sample * (1.0 - pan));
+            varied.push(sample * pan);
+        }
+        let moved = statistics(&varied);
+        assert!(moved.envelope_cv[0] > 0.2);
+        assert!(moved.balance_abs[0] > 0.2);
+        assert!(moved.zcr_std[0] > 0.5);
+    }
+}

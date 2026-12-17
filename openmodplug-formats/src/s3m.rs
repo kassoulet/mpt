@@ -245,7 +245,7 @@ fn convert_effect(command: u8, param: u8, cwtv: u16) -> EffectCommand {
         }
         b'T' => {
             effect = EffectCommand {
-                op: effect::SPEED_TEMPO,
+                op: effect::SET_TEMPO,
                 param,
             }
         }

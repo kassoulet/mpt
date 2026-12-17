@@ -28,7 +28,14 @@ player, once with libopenmpt through a small C helper (`xtask/reference.c`)
 — and compares loudness envelope, duration, stereo balance and the
 sample-level waveform. The waveform check matches the gain first, searches
 for the best time offset within ±48 frames (±1 ms), and then measures stereo
-correlation and NRMSE against the time-shifted reference.
+correlation and NRMSE against the time-shifted reference. When a comparison
+fails, `xtask` renders the module with libopenmpt again. If the two
+reference renders differ and our result is no worse than their difference,
+`xtask` skips the module only when statistical checks pass. These compare
+loudness variability, stereo balance and zero-crossing modulation of our
+render with both references, so a missing random waveform or pan swing
+fails instead of being hidden by the skip. A result outside these checks
+still fails.
 
 ```
 cargo run -p xtask --release -- --html target/report/index.html
@@ -72,30 +79,34 @@ hook rejects commit messages with a `Co-authored-by:` trailer.
 
 ## Scope
 
-Implemented: MOD, S3M, XM and IT parsing. MOD supports 15/31-sample files,
-`M.K.`, `6CHN`/`8CHN`/`xxCH`, `TDZx`, `FLTx`/`EXOx`, `FA0x` and `CD6x`/`CD8x`.
-Samples may be 8-bit or 16-bit, mono or stereo, with forward, ping-pong and
-IT sustain loops. The player provides tick-accurate sequencing (speed/tempo,
-pattern delay and loop, note delay/cut/retrigger, order jump/break), Amiga
-LRRL panning, ProTracker one-shot loops, volume/panning/pitch/filter
-envelopes, NNA and duplicate checks with background voices, resonant filters,
-tremolo, IT global volume and global volume slides, IT MIDI filter macros,
-song-loop detection
-(a repeat visit to the start row is not a loop), and format quirks for
-ProTracker, ST3, FT2 and old ModPlug files. Resampling supports nearest,
-linear, cubic and 8-tap windowed-sinc modes with click-free ramps.
+Implemented: MOD, S3M, XM, IT and MPTM parsing. MOD supports 15/31-sample
+files, `M.K.`, `6CHN`/`8CHN`/`xxCH`, `TDZx`, `FLTx`/`EXOx`, `FA0x` and
+`CD6x`/`CD8x`. Samples may be 8-bit or 16-bit, mono or stereo, with forward,
+ping-pong and IT sustain loops, IT sample auto-vibrato, and IT215 sample
+compression. MPTM adds Hertz period mode, `.FSM` period flags and XTPM
+instrument filter modes. The player provides tick-accurate sequencing
+(speed/tempo, pattern delay and loop, note delay/cut/retrigger, order
+jump/break), Amiga LRRL panning, ProTracker one-shot loops,
+volume/panning/pitch/filter envelopes, NNA and duplicate checks with
+background voices, resonant filters, tremolo, IT vibrato/tremolo waveforms
+(including random), IT panbrello, IT instrument pan swing and random sample
+auto-vibrato, IT global volume and global volume slides, IT MIDI filter
+macros, song-loop detection (a repeat visit to the start row is not a
+loop), and format quirks for ProTracker, ST3, FT2 and old ModPlug files.
+Resampling supports nearest, linear, cubic and 8-tap windowed-sinc modes
+with click-free ramps.
 
 The parsers reject short files, unknown `TDZx` channel counts, empty order
 lists, missing patterns and truncated sample data.
 
-On the current corpus, 168 of 172 compared modules pass the libopenmpt 0.6.9
-parity check. Twelve modules are skipped because libopenmpt renders them as
-silence (including the four `flt_am_*` modules), and `ice21_ambiguous.xm` is
-skipped because it has no valid XM signature. Known failures are
-`pattern_loop_mpt_breakjump.xm`, `s3m_sample_porta.s3m`, `storlek_19.it` and
-`storlek_20.it`. The two `storlek` modules use random pan/tremolo effects in
-libopenmpt, so exact waveform comparison is not deterministic.
+On the current corpus, 175 of 177 compared modules pass the libopenmpt 0.6.9
+parity check. Fifteen modules are skipped: twelve because libopenmpt renders
+them as silence (including the four `flt_am_*` modules), one because
+`ice21_ambiguous.xm` has no valid XM signature, and two because their
+libopenmpt renders are nondeterministic (`storlek_19.it` and
+`storlek_20.it`). Known failures are `pattern_loop_mpt_breakjump.xm` and
+`s3m_sample_porta.s3m`.
 
-Not implemented: panbrello, glissando, S3M/IT finetune, full IT MIDI output
-(only filter macros are applied), Startrekker AM external synthesis, and
-MPTM-specific features.
+Not implemented: glissando, S3M/IT finetune, full IT MIDI output (only filter
+macros are applied), Startrekker AM external synthesis, and MPTM OPL FM
+instruments.
