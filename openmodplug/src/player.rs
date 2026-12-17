@@ -5996,6 +5996,76 @@ mod tests {
     }
 
     #[test]
+    fn it_macro_expands_hex_codes_and_z_parameter() {
+        assert_eq!(
+            expand_it_macro(b"F0F000z", 0x40),
+            vec![0xF0, 0xF0, 0x00, 0x40]
+        );
+        assert_eq!(
+            expand_it_macro(b"F0F001F7", 0x40),
+            vec![0xF0, 0xF0, 0x01, 0xF7]
+        );
+    }
+
+    #[test]
+    fn it_smooth_macro_steps_to_target_over_row_ticks() {
+        assert_eq!(smooth_param(0.0, 64, false, 6), 64);
+        assert_eq!(smooth_param(0.0, 64, true, 1), 64);
+        let mut current = 0.0f32;
+        let mut values = Vec::new();
+        for ticks_left in (2..=6).rev() {
+            let next = smooth_param(current, 64, true, ticks_left);
+            values.push(next);
+            current = next as f32;
+        }
+        values.push(smooth_param(current, 64, true, 1));
+        assert_eq!(values, vec![11, 22, 33, 43, 54, 64]);
+    }
+
+    #[test]
+    fn it_filter_follows_cutoff() {
+        let mut channel = Channel::new(&ChannelSetting::default());
+        channel.it_cutoff = 32;
+        it_setup_filter(&mut channel, 48_000, 256, true, true, true, false);
+        assert!(channel.it_filter_enabled);
+        let low_a0 = channel.it_filter_a0;
+        let mut low_y = [[0i64; 2]; 2];
+        let mut low_energy = 0.0f32;
+        for i in 0..128 {
+            let input = if i % 2 == 0 { 0.5 } else { -0.5 };
+            let out = filter_sample(
+                &mut low_y,
+                0,
+                channel.it_filter_a0,
+                channel.it_filter_b0,
+                channel.it_filter_b1,
+                false,
+                input,
+            );
+            low_energy += out * out;
+        }
+        channel.it_cutoff = 110;
+        it_setup_filter(&mut channel, 48_000, 256, true, true, true, false);
+        assert!(channel.it_filter_a0 > low_a0);
+        let mut high_y = [[0i64; 2]; 2];
+        let mut high_energy = 0.0f32;
+        for i in 0..128 {
+            let input = if i % 2 == 0 { 0.5 } else { -0.5 };
+            let out = filter_sample(
+                &mut high_y,
+                0,
+                channel.it_filter_a0,
+                channel.it_filter_b0,
+                channel.it_filter_b1,
+                false,
+                input,
+            );
+            high_energy += out * out;
+        }
+        assert!(low_energy * 4.0 < high_energy);
+    }
+
+    #[test]
     fn octave_up_doubles_the_frequency() {
         let sine: Vec<i8> = (0..4096)
             .map(|i| (libm::sin(i as f64 * core::f64::consts::TAU / 32.0) * 100.0) as i8)
