@@ -51,16 +51,10 @@ jobs:
   report:
     name: parity report
     needs: [lint, test]
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/freebuff/b06e61f3214459e71e6d6d71'
     runs-on: ubuntu-latest
     container: debian:bookworm
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - name: Install base tools
         run: |
@@ -83,5 +77,19 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: target/report
+
+  deploy:
+    name: deploy parity report
+    needs: [report]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v5
