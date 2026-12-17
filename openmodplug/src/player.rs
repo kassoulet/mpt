@@ -3821,6 +3821,11 @@ impl Player {
         bg.it_vib_amount = 0;
         bg.s3m_paused = false;
         bg.fast_ramp = false;
+        bg.tremor_off = false;
+        bg.tremor_count = 0;
+        bg.tremolo_delta = 0;
+        bg.xm_tremolo_delta = 0;
+        bg.it_trigger_note = false;
         bg.porta_target = None;
         bg.s3m_target = None;
         match nna {
@@ -5554,6 +5559,8 @@ impl Player {
         let master = self.master;
         let tick_frames = (self.tick_frames() as u32).max(1);
         let module = &self.module;
+        let filter_behaviour = !module.quirks.it_modplug_old;
+        let extended_filter = module.quirks.it_extended_filter_range;
         for bg in self.background.iter_mut() {
             if !bg.voice.active {
                 continue;
@@ -5564,6 +5571,27 @@ impl Player {
                 None
             };
             Self::advance_it_envelopes(bg, ins, true);
+            if let Some(ins) = ins {
+                if ins.pitch_envelope.enabled
+                    && ins.pitch_envelope.is_filter
+                    && bg.voice.active
+                    && bg.voice.len > 0
+                {
+                    let env_mod = bg.it_filter_env_mod;
+                    let reset = !bg.it_filter_enabled;
+                    let trigger = bg.it_trigger_note;
+                    it_setup_filter(
+                        bg,
+                        rate as u32,
+                        env_mod,
+                        reset,
+                        trigger,
+                        filter_behaviour,
+                        extended_filter,
+                    );
+                }
+            }
+            bg.it_trigger_note = false;
             bg.it_old_keyoff = bg.it_keyoff;
             if bg.s3m_period > 0.0 {
                 let c5 = (bg.voice.c5_speed as u32).max(1);
@@ -5601,6 +5629,9 @@ impl Player {
                 bg.voice.step = ratio as f64 / 4_294_967_296.0;
             }
             Self::sync_channel(bg, master, tick_frames, ramp, true, true);
+            if bg.it_notefade && bg.it_fadeout_gain == 0 && bg.it_fadeout_vol == 0 {
+                bg.voice.active = false;
+            }
         }
     }
 

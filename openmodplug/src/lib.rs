@@ -6,12 +6,14 @@
 //! `EEx` stretches the row by whole tick multiples. Output frames are driven
 //! by a fractional frame accumulator so tempo changes never drift.
 //!
-//! Not implemented yet (parsed and stored, but no-ops here): volume/panning/
-//! pitch envelopes, NNA and duplicate checks, resonant filters, tremolo,
-//! panbrello, global volume slides, tempo slides, IT MIDI macros, sustain
-//! loops, and the FT2 `E60` pattern-loop bug quirk. Pitch slide units are
-//! semitone-domain approximations until the format-exact period tables land
-//! with the parsers.
+//! Playback covers MOD, S3M, XM and IT modules: format-exact period and
+//! frequency slides, volume/panning/pitch/filter envelopes, NNA and duplicate
+//! checks with background voices, sustain loops, resonant filters, tremolo,
+//! IT global volume and global volume slides, IT MIDI filter macros, and
+//! format-specific quirks.
+//!
+//! Not implemented: panbrello, glissando, S3M/IT finetune, full IT MIDI
+//! output, Startrekker AM external synthesis, and MPTM-specific features.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]

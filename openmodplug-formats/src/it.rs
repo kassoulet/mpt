@@ -144,10 +144,27 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
         saved_version >= 0x0130_0036 || saved_version == 0x0130_0000
     };
     let instrument_mode = flags & 0x0004 != 0;
-    // ModPlug Tracker 1.09-1.16 IT exports have all compatible-playback
-    // behaviours disabled.
-    let it_modplug_old =
-        cwtv == 0x0217 && cmwt == 0x0200 && reserved == 0 && chnpan.contains(&0xFF);
+    // ModPlug/OpenMPT IT exports that libopenmpt resets to its original
+    // playback behaviour and mix levels. Modern OpenMPT files carry a STPM
+    // chunk that overrides the playback flags and mix level, so they are
+    // handled by the normal module headers instead.
+    let has_stpm = data.windows(4).any(|w| w == b"STPM");
+    let is_bero_tracker = data.windows(4).any(|w| w == b"MODU");
+    let it_modplug_old = !is_bero_tracker
+        && if cwtv & 0xF000 == 0x5000 {
+            &data[60..64] == b"OMPT" && !has_stpm
+        } else {
+            cwtv == 0x0888
+                || cmwt == 0x0888
+                || (cwtv == 0x0217 && cmwt == 0x0200 && reserved == 0)
+                || (cwtv == 0x0214 && cmwt == 0x0202 && reserved == 0)
+                || (cwtv == 0x0300
+                    && cmwt == 0x0300
+                    && reserved == 0
+                    && ordnum == 256
+                    && sep == 128
+                    && data[53] == 0)
+        };
     if it_modplug_old {
         it_old_effects = false;
         it_compatible_gxx = false;

@@ -216,9 +216,15 @@ impl Voice {
         self.sustain_loop_mode = meta.sustain_loop_mode;
         self.one_shot_loop_end = meta.one_shot_loop_end;
         self.pingpong_diff = meta.pingpong_diff;
-        self.loop_start = meta.loop_start;
-        self.loop_end = meta.loop_end;
-        self.loop_mode = meta.loop_mode;
+        self.apply_active_loop();
+    }
+
+    /// Selects the sustain loop while the note is held, otherwise the
+    /// normal sample loop.
+    fn apply_active_loop(&mut self) {
+        self.loop_start = self.normal_loop_start;
+        self.loop_end = self.normal_loop_end;
+        self.loop_mode = self.normal_loop_mode;
         if self.sustain_loop_mode.is_some() {
             self.loop_start = self.sustain_loop_start;
             self.loop_end = self.sustain_loop_end;
@@ -227,6 +233,10 @@ impl Voice {
         self.len = self.sample_len;
         if self.loop_mode.is_some() && self.len > self.loop_end {
             self.len = self.loop_end;
+        }
+        if self.one_shot_loop_end.is_some() {
+            self.loop_end = self.len;
+            self.len = self.sample_len;
         }
     }
 
@@ -252,6 +262,7 @@ impl Voice {
         self.offset_right = 0;
         self.offset_delay = false;
         self.reverse = false;
+        self.wrapped_loop = false;
         self.step = meta.c5_speed * libm::exp2(semis / 12.0) / rate;
     }
 
@@ -269,22 +280,13 @@ impl Voice {
         self.offset_right = 0;
         self.offset_delay = false;
         self.reverse = false;
-        self.loop_start = self.normal_loop_start;
-        self.loop_end = self.normal_loop_end;
-        self.loop_mode = self.normal_loop_mode;
-        self.len = self.sample_len;
-        if self.loop_mode.is_some() && self.len > self.loop_end {
-            self.len = self.loop_end;
-        }
-        if self.one_shot_loop_end.is_some() {
-            self.loop_end = self.len;
-            self.len = self.sample_len;
-        }
+        self.wrapped_loop = false;
+        self.apply_active_loop();
     }
 
-    /// Switches the playing sample while keeping the current position and
-    /// pitch timebase, as OpenMPT's InstrumentChange does for a portamento
-    /// note in IT/S3M sample mode.
+    /// Switches the playing sample while keeping the current pitch timebase,
+    /// as OpenMPT's InstrumentChange does for a portamento note in IT/S3M
+    /// sample mode. The new sample starts at position 0.
     pub fn change_sample(&mut self, sample: usize, meta: &SampleFrames, gain_scale: f32) {
         self.sample = sample;
         self.load_sample_loops(meta);
@@ -299,6 +301,7 @@ impl Voice {
         if self.sustain_loop_mode.is_none() {
             return;
         }
+        self.wrapped_loop = false;
         if self.normal_loop_mode.is_some() {
             if self.normal_loop_mode != Some(LoopMode::PingPong) {
                 self.reverse = false;
@@ -501,6 +504,81 @@ mod tests {
 
     fn read(reader: &Reader, count: usize) -> Vec<f32> {
         (0..count as i64).map(|i| reader.sample(i)).collect()
+    }
+
+    fn sample_frames(
+        len: usize,
+        loop_range: Option<(u32, u32, LoopMode)>,
+        sustain_range: Option<(u32, u32, LoopMode)>,
+    ) -> SampleFrames {
+        let (loop_start, loop_end, loop_mode) = match loop_range {
+            Some((start, end, mode)) => (start, end, Some(mode)),
+            None => (0, 0, None),
+        };
+        let (sustain_loop_start, sustain_loop_end, sustain_loop_mode) = match sustain_range {
+            Some((start, end, mode)) => (start, end, Some(mode)),
+            None => (0, 0, None),
+        };
+        SampleFrames {
+            left: vec![0.0; len],
+            right: Vec::new(),
+            stereo: false,
+            c5_speed: 8363.0,
+            relative_note: 0.0,
+            finetune: 0.0,
+            loop_start,
+            loop_end,
+            one_shot_loop_end: None,
+            loop_mode,
+            sustain_loop_start,
+            sustain_loop_end,
+            sustain_loop_mode,
+            pingpong_diff: 0,
+            volume: 1.0,
+            pan: None,
+        }
+    }
+
+    #[test]
+    fn change_sample_restarts_from_position_zero() {
+        let first = sample_frames(100, None, None);
+        let looped = sample_frames(100, Some((10, 50, LoopMode::Forward)), None);
+        let mut voice = Voice::new();
+        voice.start(0, &first, 0.0, 0, 48_000.0, 1.0);
+        voice.pos = 42.5;
+        voice.wrapped_loop = true;
+        voice.change_sample(1, &looped, 1.0);
+        assert_eq!(voice.pos, 0.0);
+        assert!(!voice.wrapped_loop);
+        assert!(voice.active);
+        assert_eq!(voice.loop_start, 10);
+    }
+
+    #[test]
+    fn retrigger_keeps_sustain_loop_and_new_notes_clear_wrapped_loop() {
+        let meta = sample_frames(
+            100,
+            Some((10, 80, LoopMode::Forward)),
+            Some((20, 40, LoopMode::PingPong)),
+        );
+        let mut voice = Voice::new();
+        voice.start(0, &meta, 0.0, 0, 48_000.0, 1.0);
+        voice.wrapped_loop = true;
+        assert_eq!(voice.loop_start, 20);
+        assert_eq!(voice.loop_mode, Some(LoopMode::PingPong));
+        voice.retrigger();
+        assert!(!voice.wrapped_loop);
+        assert_eq!(voice.pos, 0.0);
+        assert_eq!(voice.loop_start, 20);
+        assert_eq!(voice.loop_mode, Some(LoopMode::PingPong));
+        voice.wrapped_loop = true;
+        voice.key_off();
+        assert!(!voice.wrapped_loop);
+        assert_eq!(voice.loop_start, 10);
+        assert_eq!(voice.loop_mode, Some(LoopMode::Forward));
+        voice.wrapped_loop = true;
+        voice.start(0, &meta, 0.0, 0, 48_000.0, 1.0);
+        assert!(!voice.wrapped_loop);
     }
 
     #[test]
