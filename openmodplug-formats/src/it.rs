@@ -106,8 +106,8 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
     }
 
     let linear_slides = flags & 0x0008 != 0;
-    let it_old_effects = flags & 0x0010 != 0;
-    let it_compatible_gxx = flags & 0x0020 != 0;
+    let mut it_old_effects = flags & 0x0010 != 0;
+    let mut it_compatible_gxx = flags & 0x0020 != 0;
     // Determine whether OpenMPT plays this file in frequency (Hertz) or
     // period domain. Mirrors the version checks in UpgradeModule.cpp.
     let reserved = read_u32_le(data, 60);
@@ -128,7 +128,7 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
             cwtv.wrapping_sub(0x1050) as u32
         });
     }
-    let it_periods_are_hertz = if let Some(offset) = schism_offset {
+    let mut it_periods_are_hertz = if let Some(offset) = schism_offset {
         if linear_slides {
             offset >= 1916
         } else {
@@ -144,6 +144,15 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
         saved_version >= 0x0130_0036 || saved_version == 0x0130_0000
     };
     let instrument_mode = flags & 0x0004 != 0;
+    // ModPlug Tracker 1.09-1.16 IT exports have all compatible-playback
+    // behaviours disabled.
+    let it_modplug_old =
+        cwtv == 0x0217 && cmwt == 0x0200 && reserved == 0 && chnpan.contains(&0xFF);
+    if it_modplug_old {
+        it_old_effects = false;
+        it_compatible_gxx = false;
+        it_periods_are_hertz = false;
+    }
     let initial_speed = if speed == 0 { 6 } else { speed as u16 };
     let initial_tempo = tempo.max(31) as u16;
     let global_volume = (((globalvol as u16) << 1).min(128)) as u8;
@@ -293,6 +302,44 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
         String::new()
     };
 
+    // MIDI macros (global/SFx/Zxx config).
+    let mut cfg_pos = 192usize.saturating_add(ordnum).saturating_add(ptr_bytes);
+    if special & 0x0002 != 0 {
+        let mut min_ptr = usize::MAX;
+        for &p in ins_pos.iter().chain(smp_pos.iter()).chain(pat_pos.iter()) {
+            if p > 0 && p < min_ptr {
+                min_ptr = p;
+            }
+        }
+        if special & 0x0001 != 0 {
+            min_ptr = min_ptr.min(msgoffset);
+        }
+        if cfg_pos + 2 <= data.len() {
+            let nflt = read_u16_le(data, cfg_pos) as usize;
+            let history_end = cfg_pos
+                .saturating_add(2)
+                .saturating_add(nflt.saturating_mul(8));
+            if history_end <= data.len() && history_end <= min_ptr {
+                cfg_pos = history_end;
+            }
+        }
+    }
+    let (mut midi_sfx, mut midi_zxx) = default_midi_macros();
+    let has_midi_config = flags & 0x0080 != 0 || special & 0x0008 != 0;
+    if has_midi_config && cfg_pos.saturating_add(4896) <= data.len() {
+        for (i, out) in midi_sfx.iter_mut().enumerate() {
+            read_midi_macro(data, cfg_pos + (9 + i) * 32, out);
+        }
+        for (i, out) in midi_zxx.iter_mut().enumerate() {
+            read_midi_macro(data, cfg_pos + 25 * 32 + i * 32, out);
+        }
+    }
+    if cwtv < 0x0214 {
+        for m in midi_sfx.iter_mut().chain(midi_zxx.iter_mut()) {
+            m.clear();
+        }
+    }
+
     Ok(Module {
         title,
         message,
@@ -301,6 +348,8 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
             it_old_effects,
             it_compatible_gxx,
             it_periods_are_hertz,
+            it_modplug_old,
+            it_extended_filter_range: flags & 0x1000 != 0 && !it_modplug_old,
             ..Default::default()
         },
         initial_speed,
@@ -314,7 +363,54 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
         patterns,
         instruments,
         samples,
+        midi_sfx,
+        midi_zxx,
     })
+}
+
+fn default_midi_macros() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut sfx = vec![Vec::new(); 16];
+    sfx[0] = b"F0F000z".to_vec();
+    let mut zxx = vec![Vec::new(); 128];
+    let hex = |v: u8| -> u8 {
+        if v < 10 {
+            b'0' + v
+        } else {
+            b'A' + (v - 10)
+        }
+    };
+    for (i, m) in zxx.iter_mut().take(16).enumerate() {
+        let p = (i * 8) as u8;
+        *m = vec![
+            b'F',
+            b'0',
+            b'F',
+            b'0',
+            b'0',
+            b'1',
+            hex(p >> 4),
+            hex(p & 0x0F),
+        ];
+    }
+    (sfx, zxx)
+}
+
+fn read_midi_macro(data: &[u8], pos: usize, out: &mut Vec<u8>) {
+    out.clear();
+    if pos + 32 > data.len() {
+        return;
+    }
+    for &b in &data[pos..pos + 32] {
+        if b == 0 {
+            break;
+        }
+        if (0x20..=0x7E).contains(&b) {
+            out.push(b);
+        }
+    }
+    while out.last() == Some(&b' ') {
+        out.pop();
+    }
 }
 
 fn parse_old_instrument(bytes: &[u8], sample_count: usize) -> Instrument {
@@ -323,7 +419,7 @@ fn parse_old_instrument(bytes: &[u8], sample_count: usize) -> Instrument {
     }
     let mut ins = Instrument {
         name: text(&bytes[32..58]),
-        fadeout: read_u16_le(bytes, 24),
+        fadeout: (read_u16_le(bytes, 24) as u32 * 64).min(u16::MAX as u32) as u16,
         global_volume: 128,
         default_pan: None,
         nna: map_nna(bytes[26]),
@@ -396,7 +492,7 @@ fn parse_new_instrument(bytes: &[u8], data: &[u8], pos: usize, sample_count: usi
     let ifr = base[59];
     let mut ins = Instrument {
         name: text(&base[32..58]),
-        fadeout: read_u16_le(base, 20),
+        fadeout: (read_u16_le(base, 20) as u32 * 32).min(u16::MAX as u32) as u16,
         global_volume: ((gbv / 2) * 2).min(128),
         default_pan,
         nna: map_nna(base[17]),
@@ -1400,7 +1496,7 @@ fn apply_xtpm_field(ins: &mut Instrument, code: &[u8], field: &[u8]) {
     match code {
         b"..OF" => {
             let v = read_sized_le(field, 4);
-            ins.fadeout = (v / 32).min(u16::MAX as u32) as u16;
+            ins.fadeout = v.min(u16::MAX as u32) as u16;
         }
         b"..Fd" => {
             let v = read_sized_le(field, 1);

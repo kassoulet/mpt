@@ -20,6 +20,9 @@ pub(crate) struct SampleFrames {
     /// loop end to use from then on.
     pub one_shot_loop_end: Option<u32>,
     pub loop_mode: Option<LoopMode>,
+    pub sustain_loop_start: u32,
+    pub sustain_loop_end: u32,
+    pub sustain_loop_mode: Option<LoopMode>,
     /// IT ping-pong loops bounce one frame before the loop end.
     pub pingpong_diff: u32,
     pub volume: f32,
@@ -75,6 +78,19 @@ impl SampleFrames {
             }
         }
 
+        let mut sustain_loop_start = 0;
+        let mut sustain_loop_end = 0;
+        let mut sustain_loop_mode = None;
+        if let Some(l) = sample.sustain_loop {
+            let start = l.start.min(len);
+            let end = l.end.min(len);
+            if end > start {
+                sustain_loop_start = start;
+                sustain_loop_end = end;
+                sustain_loop_mode = Some(l.mode);
+            }
+        }
+
         Self {
             left,
             right,
@@ -90,6 +106,9 @@ impl SampleFrames {
             loop_end,
             one_shot_loop_end,
             loop_mode,
+            sustain_loop_start,
+            sustain_loop_end,
+            sustain_loop_mode,
             pingpong_diff: 0,
             volume: sample.global_volume.min(64) as f32 / 64.0,
             pan: sample.default_pan,
@@ -99,6 +118,7 @@ impl SampleFrames {
 
 /// A single physical voice. `pos` is in frames and always wrapped into the
 /// loop (or left to run off the end for one-shots) by [`Voice::advance`].
+#[derive(Clone)]
 pub(crate) struct Voice {
     pub active: bool,
     pub released: bool,
@@ -111,7 +131,18 @@ pub(crate) struct Voice {
     pub loop_end: u32,
     pub one_shot_loop_end: Option<u32>,
     pub loop_mode: Option<LoopMode>,
+    pub sustain_loop_start: u32,
+    pub sustain_loop_end: u32,
+    pub sustain_loop_mode: Option<LoopMode>,
+    pub normal_loop_start: u32,
+    pub normal_loop_end: u32,
+    pub normal_loop_mode: Option<LoopMode>,
+    pub sample_len: u32,
     pub pingpong_diff: u32,
+    /// Mirrors OpenMPT's CHN_WRAPPED_LOOP interpolation flag. It is set
+    /// after a forward loop wrap and stays set until the position leaves the
+    /// first interpolation-lookahead samples of the loop.
+    pub wrapped_loop: bool,
     pub gain: f32,
     /// True when the sample is played from its end towards its start.
     pub reverse: bool,
@@ -124,6 +155,10 @@ pub(crate) struct Voice {
     pub offset_right: i64,
     /// Swap-to-empty tails start at the next mixer chunk boundary.
     pub offset_delay: bool,
+    /// Last mixed contribution, used to seed the anti-click tail if the
+    /// channel is stopped before the next frame.
+    pub last_left: f32,
+    pub last_right: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,7 +182,15 @@ impl Voice {
             loop_end: 0,
             one_shot_loop_end: None,
             loop_mode: None,
+            sustain_loop_start: 0,
+            sustain_loop_end: 0,
+            sustain_loop_mode: None,
+            normal_loop_start: 0,
+            normal_loop_end: 0,
+            normal_loop_mode: None,
+            sample_len: 0,
             pingpong_diff: 0,
+            wrapped_loop: false,
             gain: 1.0,
             reverse: false,
             left: Ramp::new(0.0),
@@ -155,11 +198,38 @@ impl Voice {
             offset_left: 0,
             offset_right: 0,
             offset_delay: false,
+            last_left: 0.0,
+            last_right: 0.0,
         }
     }
 
     /// Starts a new note at `semis` semitones above the sample's C-5 rate.
     /// Volume ramps up from silence; the caller sets the target afterwards.
+    fn load_sample_loops(&mut self, meta: &SampleFrames) {
+        self.sample_len = meta.left.len() as u32;
+        self.c5_speed = meta.c5_speed;
+        self.normal_loop_start = meta.loop_start;
+        self.normal_loop_end = meta.loop_end;
+        self.normal_loop_mode = meta.loop_mode;
+        self.sustain_loop_start = meta.sustain_loop_start;
+        self.sustain_loop_end = meta.sustain_loop_end;
+        self.sustain_loop_mode = meta.sustain_loop_mode;
+        self.one_shot_loop_end = meta.one_shot_loop_end;
+        self.pingpong_diff = meta.pingpong_diff;
+        self.loop_start = meta.loop_start;
+        self.loop_end = meta.loop_end;
+        self.loop_mode = meta.loop_mode;
+        if self.sustain_loop_mode.is_some() {
+            self.loop_start = self.sustain_loop_start;
+            self.loop_end = self.sustain_loop_end;
+            self.loop_mode = self.sustain_loop_mode;
+        }
+        self.len = self.sample_len;
+        if self.loop_mode.is_some() && self.len > self.loop_end {
+            self.len = self.loop_end;
+        }
+    }
+
     pub fn start(
         &mut self,
         sample: usize,
@@ -170,15 +240,12 @@ impl Voice {
         gain_scale: f32,
     ) {
         self.sample = sample;
-        self.len = meta.left.len() as u32;
-        self.c5_speed = meta.c5_speed;
-        self.loop_start = meta.loop_start;
-        self.loop_end = meta.loop_end;
-        self.one_shot_loop_end = meta.one_shot_loop_end;
-        self.loop_mode = meta.loop_mode;
-        self.pingpong_diff = meta.pingpong_diff;
+        self.load_sample_loops(meta);
         self.gain = meta.volume * gain_scale;
         self.pos = offset as f64;
+        if self.loop_mode.is_some() && self.pos >= self.len as f64 {
+            self.pos = self.loop_start as f64;
+        }
         self.active = self.len > 0 && self.pos < self.len as f64;
         self.released = false;
         self.offset_left = 0;
@@ -196,21 +263,83 @@ impl Voice {
 
     pub fn retrigger(&mut self) {
         self.pos = 0.0;
-        self.active = self.len > 0;
+        self.active = self.sample_len > 0;
         self.released = false;
         self.offset_left = 0;
         self.offset_right = 0;
         self.offset_delay = false;
         self.reverse = false;
+        self.loop_start = self.normal_loop_start;
+        self.loop_end = self.normal_loop_end;
+        self.loop_mode = self.normal_loop_mode;
+        self.len = self.sample_len;
+        if self.loop_mode.is_some() && self.len > self.loop_end {
+            self.len = self.loop_end;
+        }
         if self.one_shot_loop_end.is_some() {
             self.loop_end = self.len;
+            self.len = self.sample_len;
         }
+    }
+
+    /// Switches the playing sample while keeping the current position and
+    /// pitch timebase, as OpenMPT's InstrumentChange does for a portamento
+    /// note in IT/S3M sample mode.
+    pub fn change_sample(&mut self, sample: usize, meta: &SampleFrames, gain_scale: f32) {
+        self.sample = sample;
+        self.load_sample_loops(meta);
+        self.pos = 0.0;
+        self.gain = meta.volume * gain_scale;
+        self.active = self.len > 0;
+        self.wrapped_loop = false;
+    }
+
+    /// Releases an IT sustain loop, restoring the normal sample loop.
+    pub fn key_off(&mut self) {
+        if self.sustain_loop_mode.is_none() {
+            return;
+        }
+        if self.normal_loop_mode.is_some() {
+            if self.normal_loop_mode != Some(LoopMode::PingPong) {
+                self.reverse = false;
+            }
+            self.loop_start = self.normal_loop_start;
+            self.loop_end = self.normal_loop_end;
+            self.loop_mode = self.normal_loop_mode;
+            self.len = self.sample_len.min(self.loop_end);
+            if self.pos > self.len as f64 && self.loop_end > self.loop_start {
+                let start = self.loop_start as f64;
+                let span = (self.loop_end - self.loop_start) as f64;
+                self.pos = start + (self.pos - start) % span;
+            }
+        } else {
+            self.loop_mode = None;
+            self.loop_start = 0;
+            self.loop_end = 0;
+            self.len = self.sample_len;
+            self.reverse = false;
+        }
+        self.sustain_loop_mode = None;
     }
 
     /// Advances the read position by one output frame and deactivates
     /// one-shots that ran past their end. Reports loop wraps and sample
     /// ends so the player can apply ProTracker sample swaps.
     pub fn advance(&mut self) -> VoiceEvent {
+        let event = self.advance_inner();
+        if self.wrapped_loop && self.loop_mode.is_some() {
+            let start = self.loop_start as i64;
+            let index = libm::floor(self.pos) as i64;
+            if index < start || index >= start + 16 {
+                self.wrapped_loop = false;
+            }
+        } else if self.loop_mode.is_none() {
+            self.wrapped_loop = false;
+        }
+        event
+    }
+
+    fn advance_inner(&mut self) -> VoiceEvent {
         let delta = if self.reverse { -self.step } else { self.step };
         self.pos += delta;
         match self.loop_mode {
@@ -229,10 +358,12 @@ impl Voice {
                         if self.pos >= self.loop_end as f64 {
                             self.pos = start + (self.pos - start) % len;
                         }
+                        self.wrapped_loop = true;
                         return VoiceEvent::LoopEnd;
                     }
                 } else if self.pos < start {
                     self.pos = (self.loop_end - 1) as f64;
+                    self.wrapped_loop = false;
                     return VoiceEvent::LoopEnd;
                 }
             }
@@ -291,6 +422,8 @@ pub(crate) struct Reader<'a> {
     /// length, so lookahead past the last frame reads zero padding instead
     /// of wrapping to the loop start.
     pub zero_end: bool,
+    pub wrapped_loop: bool,
+    pub pingpong_diff: u32,
 }
 
 impl SampleSource for Reader<'_> {
@@ -298,6 +431,17 @@ impl SampleSource for Reader<'_> {
         let len = self.data.len() as i64;
         if index < 0 || len == 0 {
             return 0.0;
+        }
+        if self.wrapped_loop && self.mode == Some(LoopMode::PingPong) && self.end > self.start + 1 {
+            let start = self.start as i64;
+            let loop_len = (self.end - self.start) as i64;
+            if index >= start && index <= start + 16 {
+                let p = index - start;
+                let mapped = start + loop_len - 1 - self.pingpong_diff as i64 - p;
+                if mapped >= 0 && mapped < len {
+                    return self.data[mapped as usize];
+                }
+            }
         }
         let i = match self.mode {
             Some(LoopMode::Forward) if self.end > self.start && !self.zero_end => {
@@ -343,6 +487,9 @@ impl SampleSource for Reader<'_> {
 /// Linear pan law. OpenMPT panning runs from 0 to 256, so 128 is exactly
 /// centre. Stereo separation is applied to the stereo mix afterwards.
 pub(crate) fn pan_gains(vol: f32, pan: f32) -> (f32, f32) {
+    if pan >= 255.0 {
+        return (0.0, vol);
+    }
     let pan = (pan / 256.0).clamp(0.0, 1.0);
     (vol * (1.0 - pan), vol * pan)
 }
@@ -365,6 +512,8 @@ mod tests {
             end: 4,
             mode: Some(LoopMode::Forward),
             zero_end: false,
+            wrapped_loop: false,
+            pingpong_diff: 0,
         };
         assert_eq!(read(&reader, 6), vec![0.0, 1.0, 2.0, 3.0, 1.0, 2.0]);
     }
@@ -378,6 +527,8 @@ mod tests {
             end: 4,
             mode: Some(LoopMode::PingPong),
             zero_end: false,
+            wrapped_loop: false,
+            pingpong_diff: 0,
         };
         assert_eq!(
             read(&reader, 8),

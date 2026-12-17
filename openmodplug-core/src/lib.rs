@@ -29,6 +29,10 @@ pub struct Module {
     pub patterns: Vec<Pattern>,
     pub instruments: Vec<Instrument>,
     pub samples: Vec<Sample>,
+    /// IT MIDI macro strings for S F x (16 entries).
+    pub midi_sfx: Vec<Vec<u8>>,
+    /// IT MIDI macro strings for Zxx / \xx (128 entries).
+    pub midi_zxx: Vec<Vec<u8>>,
 }
 
 impl Default for Module {
@@ -49,6 +53,8 @@ impl Default for Module {
             patterns: Vec::new(),
             instruments: Vec::new(),
             samples: Vec::new(),
+            midi_sfx: Vec::new(),
+            midi_zxx: Vec::new(),
         }
     }
 }
@@ -90,6 +96,10 @@ pub struct PlaybackQuirks {
     /// period-domain. Old IT files (and old OpenMPT/Schism exports) use
     /// periods even with linear slides enabled.
     pub it_periods_are_hertz: bool,
+    /// Old ModPlug Tracker IT exports disable all compatible-playback quirks.
+    pub it_modplug_old: bool,
+    /// IT extended filter range (flags bit 0x1000).
+    pub it_extended_filter_range: bool,
     pub pt_swap_on_loop: bool,
     /// ProTracker one-shot loops: a sample whose loop starts at 0 loops the
     /// whole sample instead of just the header's loop length.
