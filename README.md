@@ -41,6 +41,10 @@ still fails.
 cargo run -p xtask --release -- --html target/report/index.html
 ```
 
+The HTML report writes both renders of each module as WAV files in a `wavs/`
+folder beside the page for playback and download. Trailing silence is trimmed
+from each WAV to stay under the GitHub Pages 1 GB limit.
+
 Parity results are recorded against **libopenmpt 0.6.9**. CI pins the exact
 Debian 12 "bookworm" packages `libopenmpt-dev=0.6.9-1` and
 `libopenmpt0=0.6.9-1` in a `debian:bookworm` container for both the tests and

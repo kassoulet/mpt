@@ -62,6 +62,13 @@ struct Statistics {
     zcr_diff: [f32; 3],
 }
 
+/// A comparison result plus the two interleaved stereo renders it measured.
+pub struct Comparison {
+    pub report: Report,
+    pub ours: Vec<f32>,
+    pub reference: Vec<f32>,
+}
+
 impl Report {
     pub fn duration_seconds(&self) -> f32 {
         self.frames_ours as f32 / SAMPLE_RATE as f32
@@ -231,6 +238,11 @@ pub fn default_corpus() -> Vec<PathBuf> {
 /// `sinc` selects the 8-tap windowed-sinc kernel on both sides; linear is
 /// used otherwise because it is much faster in debug builds.
 pub fn compare(path: &Path, sinc: bool) -> Result<Report, CompareError> {
+    compare_with_renders(path, sinc).map(|comparison| comparison.report)
+}
+
+/// Like [`compare`], but also returns the rendered audio for both players.
+pub fn compare_with_renders(path: &Path, sinc: bool) -> Result<Comparison, CompareError> {
     let data = fs::read(path)?;
     let module = openmodplug_formats::parse_module(&data).map_err(CompareError::Parse)?;
 
@@ -301,7 +313,11 @@ pub fn compare(path: &Path, sinc: bool) -> Result<Report, CompareError> {
             }
         }
     }
-    Ok(report)
+    Ok(Comparison {
+        report,
+        ours,
+        reference,
+    })
 }
 
 /// Measures `ours` against `reference` at their common length.
