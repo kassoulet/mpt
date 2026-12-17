@@ -342,7 +342,7 @@ fn it_tone_porta_call(
     if channel.s3m_period <= 0.0 || p == 0 {
         return;
     }
-    if is_it && it_hertz {
+    if it_hertz {
         let mut f = channel.s3m_period as u32;
         let target_u = target as u32;
         if f < target_u {
@@ -486,7 +486,7 @@ fn note_period_for(
     linear_slides: bool,
     it_hertz: bool,
 ) -> u32 {
-    if format == ModuleFormat::It && it_hertz {
+    if matches!(format, ModuleFormat::It | ModuleFormat::S3m) && it_hertz {
         it_note_frequency(note, c5_speed)
     } else {
         s3m_period_from_note(note, c5_speed, linear_slides)
@@ -1388,8 +1388,8 @@ impl Player {
         // IT: a position jump overrides an active pattern loop, while a
         // pattern break alone does not. Old ModPlug exports keep the loop.
         let jump_overrides_loop = is_it && !modplug_old && jump.is_some();
-        let explicit_break = (jump.is_some() || brk.is_some())
-            && (pattern_loop.is_none() || self.is_xm() || jump_overrides_loop);
+        let explicit_break =
+            (jump.is_some() || brk.is_some()) && (pattern_loop.is_none() || jump_overrides_loop);
         if explicit_break {
             if let Some(o) = jump {
                 order = o as usize;
@@ -1649,6 +1649,8 @@ impl Player {
         }
         for channel in &mut self.channels {
             channel.xm_command = 0xFF;
+            channel.xm_vib_enabled = false;
+            channel.xm_trem_enabled = false;
             channel.xm_tremolo_delta = 0;
         }
         // Pre-scan speed and pattern delay, like OpenMPT's ProcessRow.
@@ -1668,14 +1670,6 @@ impl Player {
         }
         for ch in 0..self.channels.len() {
             self.process_effects_xm(ch, 0);
-        }
-        if self.module.quirks.ft2_pattern_loop_bug
-            && (self.pending_jump.is_some() || self.pending_break.is_some())
-        {
-            self.pending_loop = None;
-            if self.pending_jump.is_some() && self.pending_break.is_none() {
-                self.pending_break = Some(0);
-            }
         }
     }
 
@@ -1737,6 +1731,9 @@ impl Player {
                 reload_settings = false;
             }
             if let Some(ast) = note {
+                if !porta && self.module.format == ModuleFormat::Xm {
+                    self.check_nna_xm(ch);
+                }
                 // FT2 transpose note limit.
                 let mut transpose = self.channels[ch].xm_transpose;
                 if instr != 0 && !porta {
@@ -1945,7 +1942,7 @@ impl Player {
                 _ => {}
             }
         }
-        if cmd != 0 && !(cmd == 0x0E && clear_special_delay) {
+        if (cmd != 0 || param != 0) && !(cmd == 0x0E && clear_special_delay) {
             match cmd {
                 0x00 => {
                     if tick == 0 && param != 0 {
@@ -2244,6 +2241,8 @@ impl Player {
         let c = &mut self.channels[ch];
         c.xm_vol_env_pos = 0;
         c.xm_pan_env_pos = 0;
+        c.auto_vib_pos = 0;
+        c.auto_vib_depth = 0;
     }
 
     fn xm_key_off(&mut self, ch: usize) {
@@ -2588,6 +2587,42 @@ impl Player {
         self.channels[ch].xm_retrig_count = retrig_count;
     }
 
+    fn check_nna_xm(&mut self, ch: usize) {
+        if !self.channels[ch].voice.active || self.channels[ch].voice.len == 0 {
+            return;
+        }
+        let mut bg = self.channels[ch].clone();
+        bg.master_ch = ch;
+        bg.effect = 0;
+        bg.param = 0;
+        bg.vol_col_op = 0;
+        bg.vol_col_param = 0;
+        bg.row_has_note = false;
+        bg.new_instrument = 0;
+        bg.fast_ramp = false;
+        bg.xm_fast_ramp = false;
+        bg.tremor_off = false;
+        bg.tremor_count = 0;
+        bg.tremolo_delta = 0;
+        bg.xm_tremolo_delta = 0;
+        bg.xm_notefade = true;
+        bg.xm_fadeout = 0;
+        bg.voice.step = self.xm_step_for(self.channels[ch].xm_period.clamp(1, 31999));
+        bg.s3m_paused = false;
+        let mut slot = None;
+        for (i, b) in self.background.iter().enumerate() {
+            if b.master_ch == ch && !b.voice.active {
+                slot = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = slot {
+            self.background[i] = bg;
+        } else {
+            self.background.push(bg);
+        }
+    }
+
     fn xm_instrument_change(
         &mut self,
         ch: usize,
@@ -2659,7 +2694,13 @@ impl Player {
         if reset_env {
             c.xm_vol_env_pos = 0;
             c.xm_pan_env_pos = 0;
+            c.auto_vib_pos = 0;
+            c.auto_vib_depth = 0;
             c.xm_fast_ramp = true;
+            if !porta {
+                c.vib_pos = 0;
+                c.trm_pos = 0;
+            }
         }
         if let Some(s) = p_smp {
             if self.bank[s].left.is_empty() {
@@ -2944,6 +2985,7 @@ impl Player {
         let master_global = self.xm_global_volume as f32 / 256.0 * original_scale * master;
         let ramp = self.config.ramp_frames;
         let tick_frames = (self.tick_frames() as u32).max(1);
+        working = self.xm_apply_autovibrato(ch, working);
         let step_value = self.xm_step_for(working);
         let c = &mut self.channels[ch];
         if c.voice.active && working > 0 {
@@ -3056,6 +3098,58 @@ impl Player {
         self.xm_step(period)
     }
 
+    fn xm_apply_autovibrato(&mut self, ch: usize, period: i32) -> i32 {
+        let vib = self.channels[ch]
+            .xm_instrument
+            .and_then(|i| self.module.instruments.get(i))
+            .map(|ins| ins.autovibrato)
+            .unwrap_or_default();
+        if vib.depth == 0 {
+            return period;
+        }
+        let c = &mut self.channels[ch];
+        let max_depth = vib.depth as i32 * 256;
+        if vib.sweep == 0 {
+            c.auto_vib_depth = max_depth;
+        } else {
+            if !c.xm_keyoff {
+                c.auto_vib_depth += max_depth / vib.sweep as i32;
+            }
+            if c.auto_vib_depth > max_depth {
+                c.auto_vib_depth = max_depth;
+            }
+        }
+        c.auto_vib_pos = c.auto_vib_pos.wrapping_add(vib.rate as u32);
+        let pos = c.auto_vib_pos;
+        let vdelta: i32 = match vib.waveform {
+            1 => {
+                if pos & 128 != 0 {
+                    64
+                } else {
+                    -64
+                }
+            }
+            2 => ((0x40u32.wrapping_add(pos / 2) & 0x7F) as i32) - 0x40,
+            3 => ((0x40u32.wrapping_sub(pos / 2) & 0x7F) as i32) - 0x40,
+            4 => {
+                const RANDOM: [i8; 64] = [
+                    98, -127, -43, 88, 102, 41, -65, -94, 125, 20, -71, -86, -70, -32, -16, -96,
+                    17, 72, 107, -5, 116, -69, -62, -40, 10, -61, 65, 109, -18, -38, -13, -76, -23,
+                    88, 21, -94, 8, 106, 21, -112, 6, 109, 20, -88, -30, 9, -127, 118, 42, -34, 89,
+                    -4, -51, -72, 21, -29, 112, 123, 84, -101, -92, 98, -54, -95,
+                ];
+                RANDOM[(pos & 0x3F) as usize] as i32
+            }
+            _ => -IT_SINUS[(pos & 0xFF) as usize] as i32,
+        };
+        let n = (vdelta * c.auto_vib_depth) / 256;
+        if n == 0 {
+            period
+        } else {
+            (period + n / 64).max(1)
+        }
+    }
+
     // -- row / tick processing ---------------------------------------------
 
     fn is_mod(&self) -> bool {
@@ -3150,7 +3244,11 @@ impl Player {
     }
 
     fn it_hertz(&self) -> bool {
-        self.module.format != ModuleFormat::It || self.module.quirks.it_periods_are_hertz
+        match self.module.format {
+            ModuleFormat::It => self.module.quirks.it_periods_are_hertz,
+            ModuleFormat::S3m => self.module.quirks.it_periods_are_hertz,
+            _ => true,
+        }
     }
 
     fn skip_muted_channel(&self, ch: usize) -> bool {
@@ -3461,8 +3559,15 @@ impl Player {
                             let meta = &self.bank[sample];
                             let channel = &mut self.channels[ch];
                             channel.instrument = instrument;
-                            channel.s3m_target = None;
-                            channel.s3m_period = target;
+                            if self.module.format == ModuleFormat::S3m {
+                                channel.s3m_target = Some(target);
+                                if channel.s3m_period <= 0.0 {
+                                    channel.s3m_period = target;
+                                }
+                            } else {
+                                channel.s3m_target = None;
+                                channel.s3m_period = target;
+                            }
                             channel.pitch = semis;
                             channel.porta_target = None;
                             channel.fast_ramp = true;
@@ -4366,7 +4471,7 @@ impl Player {
         let mut semis = (mapped as f64 - 60.0) + meta.relative_note + meta.finetune;
         if matches!(self.module.format, ModuleFormat::S3m | ModuleFormat::It) {
             let c5 = self.module.samples[sample].c5_speed.max(1);
-            let freq_fixed = if self.module.format == ModuleFormat::It && self.it_hertz() {
+            let freq_fixed = if self.it_hertz() {
                 it_note_frequency(mapped, c5) << 4
             } else {
                 s3m_frequency_fixed(mapped, c5, self.module.linear_slides)
@@ -5025,7 +5130,7 @@ impl Player {
                         amount = p as i32 * 4;
                     }
                     if amount != 0 {
-                        if is_it && it_hertz && channel.s3m_period > 0.0 {
+                        if is_s3m_it && it_hertz && channel.s3m_period > 0.0 {
                             let mut f = channel.s3m_period as u32;
                             let signed = if up { amount } else { -amount };
                             let faded =
@@ -5664,7 +5769,7 @@ impl Player {
         {
             let c5 = (channel.voice.c5_speed as u32).max(1);
             let mut nperiod_frac = 0i32;
-            let freq_fixed = if self.module.format == ModuleFormat::It && it_hertz {
+            let freq_fixed = if it_hertz {
                 let mut freq = channel.s3m_period as u32;
                 let arp = if channel.effect == fx::ARPEGGIO && channel.param != 0 {
                     channel.param
@@ -5840,6 +5945,26 @@ impl Player {
     }
 
     fn update_background_voices(&mut self) {
+        if self.module.format == ModuleFormat::Xm {
+            let rate = self.config.sample_rate;
+            let ramp = self.config.ramp_frames;
+            let tick_frames = (self.tick_frames() as u32).max(1);
+            let base_ramp = if self.module.quirks.xm_ft2_ramping {
+                ((rate * 0.005) as u32).max(1)
+            } else {
+                ramp
+            };
+            for bg in self.background.iter_mut() {
+                if !bg.voice.active {
+                    continue;
+                }
+                apply_voice_gains(&mut bg.voice, 0.0, 0.0, false, base_ramp, tick_frames);
+                if bg.voice.left.units() == 0 && bg.voice.right.units() == 0 {
+                    bg.voice.active = false;
+                }
+            }
+            return;
+        }
         if self.module.format != ModuleFormat::It || !self.instrument_mode() {
             return;
         }
@@ -5944,19 +6069,21 @@ impl Player {
 
         for channel in channels.iter_mut().chain(background.iter_mut()) {
             let voice = &mut channel.voice;
-            if !voice.active {
-                if voice.offset_delay {
-                    if !chunk_start {
-                        continue;
-                    }
+            let mut mix_tail = true;
+            if voice.offset_delay {
+                if !chunk_start {
+                    mix_tail = false;
+                } else {
                     voice.offset_delay = false;
                 }
-                if voice.offset_left != 0 || voice.offset_right != 0 {
-                    voice.offset_left = decay_mix_offset(voice.offset_left);
-                    voice.offset_right = decay_mix_offset(voice.offset_right);
-                    left += voice.offset_left as f32 * (1.0 / 134_217_728.0);
-                    right += voice.offset_right as f32 * (1.0 / 134_217_728.0);
-                }
+            }
+            if mix_tail && (voice.offset_left != 0 || voice.offset_right != 0) {
+                voice.offset_left = decay_mix_offset(voice.offset_left);
+                voice.offset_right = decay_mix_offset(voice.offset_right);
+                left += voice.offset_left as f32 * (1.0 / 134_217_728.0);
+                right += voice.offset_right as f32 * (1.0 / 134_217_728.0);
+            }
+            if !voice.active {
                 continue;
             }
             if channel.s3m_paused || channel.muted {

@@ -740,6 +740,7 @@ pub fn parse_s3m(data: &[u8]) -> Result<Module, FormatError> {
             s3m_shared_effect_memory: !non_compat_tracker,
             s3m_fast_volume_slides: header.cwtv == 0x1300 || header.flags & 0x40 != 0,
             s3m_no_muted_channels: !non_compat_tracker,
+            it_periods_are_hertz: tracker == TRK_IMPULSE_TRACKER,
             ..Default::default()
         },
         initial_speed: initial_speed as u16,

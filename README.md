@@ -103,13 +103,12 @@ with click-free ramps.
 The parsers reject short files, unknown `TDZx` channel counts, empty order
 lists, missing patterns and truncated sample data.
 
-On the current corpus, 175 of 177 compared modules pass the libopenmpt 0.6.9
+On the current corpus, 177 of 177 compared modules pass the libopenmpt 0.6.9
 parity check. Fifteen modules are skipped: twelve because libopenmpt renders
 them as silence (including the four `flt_am_*` modules), one because
 `ice21_ambiguous.xm` has no valid XM signature, and two because their
 libopenmpt renders are nondeterministic (`storlek_19.it` and
-`storlek_20.it`). Known failures are `pattern_loop_mpt_breakjump.xm` and
-`s3m_sample_porta.s3m`.
+`storlek_20.it`).
 
 Not implemented: glissando, S3M/IT finetune, full IT MIDI output (only filter
 macros are applied), Startrekker AM external synthesis, and MPTM OPL FM
