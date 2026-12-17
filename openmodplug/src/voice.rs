@@ -20,6 +20,8 @@ pub(crate) struct SampleFrames {
     /// loop end to use from then on.
     pub one_shot_loop_end: Option<u32>,
     pub loop_mode: Option<LoopMode>,
+    /// IT ping-pong loops bounce one frame before the loop end.
+    pub pingpong_diff: u32,
     pub volume: f32,
     pub pan: Option<u8>,
 }
@@ -88,6 +90,7 @@ impl SampleFrames {
             loop_end,
             one_shot_loop_end,
             loop_mode,
+            pingpong_diff: 0,
             volume: sample.global_volume.min(64) as f32 / 64.0,
             pan: sample.default_pan,
         }
@@ -108,9 +111,19 @@ pub(crate) struct Voice {
     pub loop_end: u32,
     pub one_shot_loop_end: Option<u32>,
     pub loop_mode: Option<LoopMode>,
+    pub pingpong_diff: u32,
     pub gain: f32,
-    pub volume: Ramp,
-    pub pan: Ramp,
+    /// True when the sample is played from its end towards its start.
+    pub reverse: bool,
+    /// Left and right channel gains after volume, pan and sample gain.
+    pub left: Ramp,
+    pub right: Ramp,
+    /// Decaying DC offset left after the channel stops (anti-click tail),
+    /// stored in integer mixer units (1/2^27).
+    pub offset_left: i64,
+    pub offset_right: i64,
+    /// Swap-to-empty tails start at the next mixer chunk boundary.
+    pub offset_delay: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,9 +147,14 @@ impl Voice {
             loop_end: 0,
             one_shot_loop_end: None,
             loop_mode: None,
+            pingpong_diff: 0,
             gain: 1.0,
-            volume: Ramp::new(0.0),
-            pan: Ramp::new(0.5),
+            reverse: false,
+            left: Ramp::new(0.0),
+            right: Ramp::new(0.0),
+            offset_left: 0,
+            offset_right: 0,
+            offset_delay: false,
         }
     }
 
@@ -158,62 +176,102 @@ impl Voice {
         self.loop_end = meta.loop_end;
         self.one_shot_loop_end = meta.one_shot_loop_end;
         self.loop_mode = meta.loop_mode;
+        self.pingpong_diff = meta.pingpong_diff;
         self.gain = meta.volume * gain_scale;
         self.pos = offset as f64;
         self.active = self.len > 0 && self.pos < self.len as f64;
         self.released = false;
+        self.offset_left = 0;
+        self.offset_right = 0;
+        self.offset_delay = false;
+        self.reverse = false;
         self.step = meta.c5_speed * libm::exp2(semis / 12.0) / rate;
-        self.volume.reset(0.0);
     }
 
     pub fn release(&mut self, frames: u32) {
         self.released = true;
-        self.volume.set(0.0, frames);
+        self.left.set(0.0, frames);
+        self.right.set(0.0, frames);
     }
 
     pub fn retrigger(&mut self) {
         self.pos = 0.0;
         self.active = self.len > 0;
         self.released = false;
+        self.offset_left = 0;
+        self.offset_right = 0;
+        self.offset_delay = false;
+        self.reverse = false;
         if self.one_shot_loop_end.is_some() {
             self.loop_end = self.len;
         }
-        self.volume.reset(0.0);
     }
 
     /// Advances the read position by one output frame and deactivates
     /// one-shots that ran past their end. Reports loop wraps and sample
     /// ends so the player can apply ProTracker sample swaps.
     pub fn advance(&mut self) -> VoiceEvent {
-        self.pos += self.step;
+        let delta = if self.reverse { -self.step } else { self.step };
+        self.pos += delta;
         match self.loop_mode {
             Some(LoopMode::Forward) if self.loop_end > self.loop_start => {
                 let start = self.loop_start as f64;
-                if self.pos >= self.loop_end as f64 {
-                    if let Some(short) = self.one_shot_loop_end {
-                        if short > self.loop_start && self.loop_end != short {
-                            let full_len = self.loop_end as f64 - start;
-                            self.pos = start + (self.pos - start) % full_len;
-                            self.loop_end = short;
-                        }
-                    }
-                    let len = self.loop_end as f64 - start;
+                if delta >= 0.0 {
                     if self.pos >= self.loop_end as f64 {
-                        self.pos = start + (self.pos - start) % len;
+                        if let Some(short) = self.one_shot_loop_end {
+                            if short > self.loop_start && self.loop_end != short {
+                                let full_len = self.loop_end as f64 - start;
+                                self.pos = start + (self.pos - start) % full_len;
+                                self.loop_end = short;
+                            }
+                        }
+                        let len = self.loop_end as f64 - start;
+                        if self.pos >= self.loop_end as f64 {
+                            self.pos = start + (self.pos - start) % len;
+                        }
+                        return VoiceEvent::LoopEnd;
                     }
+                } else if self.pos < start {
+                    self.pos = (self.loop_end - 1) as f64;
                     return VoiceEvent::LoopEnd;
                 }
             }
             Some(LoopMode::PingPong) if self.loop_end > self.loop_start + 1 => {
                 let start = self.loop_start as f64;
-                let len = self.loop_end as f64 - start;
-                if self.pos >= self.loop_end as f64 {
-                    self.pos = start + (self.pos - start) % (2.0 * len - 2.0);
+                let end = self.loop_end as f64;
+                let len = end - start;
+                if delta >= 0.0 {
+                    let diff = self.pingpong_diff as f64;
+                    let bounce = end - diff;
+                    let bounce_len = (end - start - diff).max(1.0);
+                    if self.pos >= end {
+                        let overshoot = self.pos - end;
+                        self.pos = if overshoot < bounce_len {
+                            bounce - overshoot
+                        } else {
+                            start
+                        };
+                        self.reverse = true;
+                        return VoiceEvent::LoopEnd;
+                    }
+                } else if self.pos < start {
+                    let overshoot = start - self.pos;
+                    self.pos = if overshoot < len {
+                        start + overshoot
+                    } else {
+                        start
+                    };
+                    self.reverse = false;
                     return VoiceEvent::LoopEnd;
                 }
             }
             _ => {
-                if self.pos >= self.len as f64 {
+                if delta >= 0.0 {
+                    if self.pos >= self.len as f64 {
+                        self.active = false;
+                        return VoiceEvent::SampleEnd;
+                    }
+                } else if self.pos < 0.0 {
                     self.active = false;
                     return VoiceEvent::SampleEnd;
                 }
@@ -229,6 +287,10 @@ pub(crate) struct Reader<'a> {
     pub start: u32,
     pub end: u32,
     pub mode: Option<LoopMode>,
+    /// ProTracker one-shot first pass: the sample loop ends at the sample
+    /// length, so lookahead past the last frame reads zero padding instead
+    /// of wrapping to the loop start.
+    pub zero_end: bool,
 }
 
 impl SampleSource for Reader<'_> {
@@ -238,7 +300,7 @@ impl SampleSource for Reader<'_> {
             return 0.0;
         }
         let i = match self.mode {
-            Some(LoopMode::Forward) if self.end > self.start => {
+            Some(LoopMode::Forward) if self.end > self.start && !self.zero_end => {
                 let start = self.start as i64;
                 if index < start {
                     index
@@ -252,16 +314,23 @@ impl SampleSource for Reader<'_> {
                 if index < start {
                     index
                 } else {
-                    let period = 2 * l - 2;
+                    let period = 2 * l;
                     let k = (index - start) % period;
                     if k < l {
                         start + k
                     } else {
-                        start + period - k
+                        start + (period - k).min(l - 1)
                     }
                 }
             }
-            _ => index,
+            _ => {
+                // Non-looped samples hold their last value up to the end
+                // instead of fading to zero through the interpolator.
+                if self.mode.is_none() && !self.zero_end && index >= len && len > 0 {
+                    return self.data[(len - 1) as usize];
+                }
+                index
+            }
         };
         if i < 0 || i >= len {
             0.0
@@ -271,18 +340,11 @@ impl SampleSource for Reader<'_> {
     }
 }
 
-/// Linear pan law, then blended towards mono by `separation` (0 = mono,
-/// 1 = full stereo).
-pub(crate) fn pan_gains(vol: f32, pan: f32, separation: f32) -> (f32, f32) {
-    // OpenMPT panning runs from 0 to 256, so 128 is exactly centre.
-    let pan = (pan * 255.0 / 256.0).clamp(0.0, 1.0);
-    let left = vol * (1.0 - pan);
-    let right = vol * pan;
-    let mid = (left + right) * 0.5;
-    (
-        mid + (left - mid) * separation,
-        mid + (right - mid) * separation,
-    )
+/// Linear pan law. OpenMPT panning runs from 0 to 256, so 128 is exactly
+/// centre. Stereo separation is applied to the stereo mix afterwards.
+pub(crate) fn pan_gains(vol: f32, pan: f32) -> (f32, f32) {
+    let pan = (pan / 256.0).clamp(0.0, 1.0);
+    (vol * (1.0 - pan), vol * pan)
 }
 
 #[cfg(test)]
@@ -302,6 +364,7 @@ mod tests {
             start: 1,
             end: 4,
             mode: Some(LoopMode::Forward),
+            zero_end: false,
         };
         assert_eq!(read(&reader, 6), vec![0.0, 1.0, 2.0, 3.0, 1.0, 2.0]);
     }
@@ -314,10 +377,11 @@ mod tests {
             start: 0,
             end: 4,
             mode: Some(LoopMode::PingPong),
+            zero_end: false,
         };
         assert_eq!(
             read(&reader, 8),
-            vec![0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0, 1.0]
+            vec![0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 2.0, 1.0]
         );
     }
 }

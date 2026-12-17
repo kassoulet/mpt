@@ -1,20 +1,34 @@
 /* Minimal libopenmpt reference renderer for the parity tests.
  *
  * usage: reference <module> <out.raw> <filter_taps>
+ *        reference --version
  *
  * Renders subsong 0 once at 48 kHz stereo float, with volume ramping off and
  * full stereo separation, so the only difference from our player should be
- * the mixer level and the resampler kernel.
+ * the mixer level and the resampler kernel. The parity corpus is pinned to
+ * libopenmpt 0.6.9; --version reports the library that is actually linked.
  */
 #include <libopenmpt/libopenmpt.h>
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define BLOCK 4096
 
 int main(int argc, char **argv)
 {
+	if(argc == 2 && strcmp(argv[1], "--version") == 0)
+	{
+		const char *version = openmpt_get_string("library_version");
+		if(!version)
+		{
+			fprintf(stderr, "libopenmpt version unavailable\n");
+			return 1;
+		}
+		printf("%s\n", version);
+		return 0;
+	}
 	if(argc < 4)
 	{
 		fprintf(stderr, "usage: %s <module> <out.raw> <filter_taps>\n", argv[0]);

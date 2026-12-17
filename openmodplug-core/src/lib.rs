@@ -65,9 +65,31 @@ pub enum ModuleFormat {
 pub struct PlaybackQuirks {
     pub ft2_pattern_loop_bug: bool,
     pub ft2_arpeggio_lut_wrap: bool,
+    /// XM files using FT2-style square-root panning (CompatibleFT2).
+    /// Otherwise libopenmpt uses the linear compatible pan law.
+    pub xm_ft2_panning: bool,
+    /// XM files with libopenmpt's legacy "Original" mix level, which
+    /// scales all sample volumes by 2/3 compared to the compatible levels.
+    pub xm_original_mix: bool,
+    /// XM files that keep the default Compatible mix level (same 2/3
+    /// volume scale as Original, but without the FT2 playback reset).
+    pub xm_compatible_mix: bool,
+    /// FT2Generic files without a MIDI config have their Zxx macros erased.
+    pub xm_zxx_disabled: bool,
+    /// FT2Generic files with kFT2VolumeRamping (minimum 5 ms ramp).
+    pub xm_ft2_ramping: bool,
+    /// kFT2ReloadSampleSettings (volume reload on note delay without instrument).
+    pub xm_ft2_reload_settings: bool,
     pub s3m_shared_effect_memory: bool,
+    pub s3m_fast_volume_slides: bool,
+    /// kST3NoMutedChannels: muted S3M channels skip all cell and effect work.
+    pub s3m_no_muted_channels: bool,
     pub it_old_effects: bool,
     pub it_compatible_gxx: bool,
+    /// kPeriodsAreHertz: IT files play in frequency-domain rather than
+    /// period-domain. Old IT files (and old OpenMPT/Schism exports) use
+    /// periods even with linear slides enabled.
+    pub it_periods_are_hertz: bool,
     pub pt_swap_on_loop: bool,
     /// ProTracker one-shot loops: a sample whose loop starts at 0 loops the
     /// whole sample instead of just the header's loop length.
@@ -374,6 +396,15 @@ pub mod effect {
     pub const SPECIAL: u8 = 0xE;
     /// `Fxx`: `xx < 0x20` sets speed, otherwise tempo.
     pub const SPEED_TEMPO: u8 = 0xF;
+    /// IT `J00`: repeat the arpeggio parameter from memory. Kept distinct
+    /// from the default empty command (which has op 0 and param 0).
+    pub const IT_ARPEGGIO_MEM: u8 = 0x7E;
+    pub const TREMOR: u8 = 0x80;
+    pub const RETRIG: u8 = 0x81;
+    pub const GLOBAL_VOLUME: u8 = 0x82;
+    pub const GLOBAL_VOL_SLIDE: u8 = 0x83;
+    pub const CHANNEL_VOLUME: u8 = 0x84;
+    pub const CHANNEL_VOL_SLIDE: u8 = 0x85;
 }
 
 /// Canonical opcodes stored in [`VolumeCommand::op`] (XM volume column).

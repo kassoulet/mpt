@@ -120,9 +120,14 @@ pub fn interpolate<S: SampleSource + ?Sized>(
     match mode {
         InterpolationMode::Nearest => src.sample(i),
         InterpolationMode::Linear => {
-            let a = src.sample(i);
-            let b = src.sample(i + 1);
-            a + (b - a) * t
+            // libopenmpt's default integer mixer truncates the phase to 14
+            // bits and does the interpolation in 16-bit sample units.
+            let a = libm::roundf(src.sample(i) * 32768.0) as i64;
+            let b = libm::roundf(src.sample(i + 1) * 32768.0) as i64;
+            let lo = (((pos - base) * 4294967296.0) as u64) & 0xFFFF_FFFF;
+            let fract = (lo >> 18) as i64;
+            let out = a + ((fract * (b - a)) / 16384);
+            out as f32 / 32768.0
         }
         InterpolationMode::Cubic => {
             let p0 = src.sample(i - 1);
@@ -146,61 +151,115 @@ pub fn interpolate<S: SampleSource + ?Sized>(
     }
 }
 
+/// Converts a linear gain to libopenmpt's integer volume units. OpenMPT
+/// stores channel gains with a resolution of 1/4096, so ramps also operate
+/// on this integer grid.
+pub fn gain_units(value: f32) -> i32 {
+    libm::roundf(value.clamp(0.0, 524287.0 / 4096.0) * 4096.0) as i32
+}
+
 /// Linear ramp with a per-frame step, used for click-free volume and pan
-/// changes. `set` is a no-op when the target is unchanged so repeated calls
-/// per tick do not restart an in-flight ramp.
+/// changes. Mirrors libopenmpt's 20.12 fixed-point volume ramp so start
+/// values, per-frame truncation and the final snap match the reference.
 #[derive(Debug, Clone, Copy)]
 pub struct Ramp {
-    value: f32,
-    target: f32,
-    step: f32,
+    /// Current ramp volume in 20.12 fixed point (integer volume units << 12).
+    value: i32,
+    /// Target in integer volume units (1/4096 gain).
+    target: i32,
+    /// Per-frame increment in 20.12 fixed point.
+    step: i32,
+    /// Frames left in the current ramp.
+    remaining: u32,
 }
 
 impl Ramp {
-    pub const fn new(value: f32) -> Self {
+    pub fn new(value: f32) -> Self {
+        let units = gain_units(value);
         Self {
-            value,
-            target: value,
-            step: 0.0,
+            value: units << 12,
+            target: units,
+            step: 0,
+            remaining: 0,
         }
     }
 
     /// Jumps to `value` immediately and clears any pending ramp.
     pub fn reset(&mut self, value: f32) {
-        self.value = value;
-        self.target = value;
-        self.step = 0.0;
+        let units = gain_units(value);
+        self.value = units << 12;
+        self.target = units;
+        self.step = 0;
+        self.remaining = 0;
     }
 
     /// Starts a ramp towards `target` over `frames` output frames.
     /// `frames == 0` jumps immediately.
     pub fn set(&mut self, target: f32, frames: u32) {
-        if target == self.target {
+        let new_units = gain_units(target);
+        let old_units = self.value >> 12;
+        if frames == 0 || new_units == old_units {
+            self.value = new_units << 12;
+            self.target = new_units;
+            self.step = 0;
+            self.remaining = 0;
             return;
         }
-        self.target = target;
-        if frames == 0 {
-            self.value = target;
-            self.step = 0.0;
-        } else {
-            self.step = (target - self.value) / frames as f32;
+        let delta = (new_units as i64 - old_units as i64) * 4096;
+        let step = (delta / frames as i64) as i32;
+        if step == 0 {
+            self.value = new_units << 12;
+            self.target = new_units;
+            self.step = 0;
+            self.remaining = 0;
+            return;
         }
+        let adjustment = ((step as i64 * frames as i64) / 4096) as i32;
+        let start = new_units - adjustment;
+        self.value = start << 12;
+        self.target = new_units;
+        self.step = step;
+        self.remaining = frames;
     }
 
-    /// Advances one frame and returns the new value.
+    /// Current gain in integer 1/4096 volume units. This matches OpenMPT's
+    /// `leftVol`/`rightVol`, which are updated to the truncated ramp value
+    /// after mixing.
+    pub fn units(&self) -> i32 {
+        self.value >> 12
+    }
+
+    /// Advances one frame and returns the new gain.
     pub fn tick(&mut self) -> f32 {
-        if self.step != 0.0 {
-            self.value += self.step;
-            if (self.target - self.value).abs() <= self.step.abs() {
-                self.value = self.target;
-                self.step = 0.0;
+        if self.remaining > 0 {
+            self.value = self.value.wrapping_add(self.step);
+            self.remaining -= 1;
+            let gain = (self.value >> 12) as f32 * (1.0 / 4096.0);
+            if self.remaining == 0 {
+                self.value = self.target << 12;
+                self.step = 0;
             }
+            return gain;
         }
-        self.value
+        (self.value >> 12) as f32 * (1.0 / 4096.0)
     }
 
-    pub fn value(&self) -> f32 {
-        self.value
+    /// Starts OpenMPT's `FadeSong` ramp: from the current integer gain
+    /// straight towards zero over `frames` frames.
+    pub fn fade_to_zero(&mut self, frames: u32) {
+        if frames == 0 {
+            self.value = 0;
+            self.target = 0;
+            self.step = 0;
+            self.remaining = 0;
+            return;
+        }
+        let units = self.units();
+        let step = ((-(units as i64) * 4096) / frames as i64) as i32;
+        self.value = units << 12;
+        self.target = 0;
+        self.step = step;
+        self.remaining = frames;
     }
 }
 
@@ -295,6 +354,14 @@ mod tests {
             last = ramp.tick();
         }
         assert_eq!(last, 1.0);
-        assert_eq!(ramp.value(), 1.0);
+        assert_eq!(ramp.units(), 4096);
+    }
+
+    #[test]
+    fn fade_to_zero_handles_zero_frames() {
+        let mut ramp = Ramp::new(1.0);
+        ramp.fade_to_zero(0);
+        assert_eq!(ramp.units(), 0);
+        assert_eq!(ramp.tick(), 0.0);
     }
 }

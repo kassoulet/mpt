@@ -2,9 +2,8 @@
 //!
 //! Both sides render at 48 kHz stereo with volume ramping disabled, so the
 //! only intended differences are the mixer gain and the resampler kernel.
-//! Everything is compared on *shape* (loudness envelope and stereo balance),
-//! not on individual samples, because libopenmpt's pre-amp and our master
-//! volume are independently defined.
+//! The envelope checks the overall shape; the waveform check compares the
+//! gain-matched samples with a small time tolerance.
 
 use std::{
     ffi::OsStr,
@@ -17,6 +16,11 @@ use std::{
 use openmodplug::{InterpolationMode, Player, RenderConfig};
 
 pub const SAMPLE_RATE: f64 = 48_000.0;
+/// Exact libopenmpt version used to record the parity results and pinned in
+/// CI. Debian 12 "bookworm" ships it as package version 0.6.9-1.
+pub const LIBOPENMPT_VERSION: &str = "0.6.9";
+/// Exact Debian package version installed by CI for [`LIBOPENMPT_VERSION`].
+pub const LIBOPENMPT_PACKAGE_VERSION: &str = "0.6.9-1";
 /// Hard stop for a runaway song (bad pattern jump or loop) in frames.
 const MAX_FRAMES: usize = 48_000 * 60 * 30;
 
@@ -33,6 +37,13 @@ pub struct Report {
     pub gain_db: f32,
     /// `(L^2 - R^2) / (L^2 + R^2)` difference; catches panning mistakes.
     pub balance_delta: f32,
+    /// Correlation of the gain-matched stereo waveform at the best lag
+    /// within [`WAVEFORM_MAX_LAG_FRAMES`].
+    pub waveform_corr: f32,
+    /// Relative RMS error of the gain-matched stereo waveform at that lag.
+    pub waveform_nrmse: f32,
+    /// Best alignment lag in output frames (positive shifts the reference).
+    pub waveform_lag: i32,
     /// Whether our player reached the end of the song on its own.
     pub ours_finished: bool,
 }
@@ -59,10 +70,22 @@ impl Report {
             && self.duration_ok()
             && self.balance_delta.abs() <= 0.25
             && self.gain_db.abs() <= Self::MAX_GAIN_DB
+            && self.waveform_ok()
+    }
+
+    pub fn waveform_ok(&self) -> bool {
+        self.waveform_corr >= Self::MIN_WAVEFORM_CORR
+            && self.waveform_nrmse <= Self::MAX_WAVEFORM_NRMSE
     }
 
     /// Allowed absolute level difference from libopenmpt, in dB.
     pub const MAX_GAIN_DB: f32 = 2.0;
+    /// Waveform correlation must reach this at the best small lag.
+    pub const MIN_WAVEFORM_CORR: f32 = 0.95;
+    /// Gain-matched waveform NRMSE must stay below this.
+    pub const MAX_WAVEFORM_NRMSE: f32 = 0.35;
+    /// Small timing tolerance for waveform alignment: 1 ms at 48 kHz.
+    pub const WAVEFORM_MAX_LAG_FRAMES: usize = 48;
 }
 
 #[derive(Debug)]
@@ -99,6 +122,33 @@ pub fn reference_available() -> bool {
     reference_binary().is_some()
 }
 
+/// True when `version` is the recorded libopenmpt release, allowing build
+/// suffixes such as `0.6.9+r18817.pkg` from distribution packages.
+pub fn version_matches_recorded(version: &str) -> bool {
+    version == LIBOPENMPT_VERSION
+        || version
+            .strip_prefix(LIBOPENMPT_VERSION)
+            .is_some_and(|rest| rest.starts_with('+') || rest.starts_with('-'))
+}
+
+/// Version reported by the libopenmpt library linked into the reference
+/// helper, or `None` when the helper cannot be built or run.
+pub fn reference_version() -> Option<&'static str> {
+    static VERSION: OnceLock<Option<String>> = OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let binary = reference_binary()?;
+            let output = Command::new(binary).arg("--version").output().ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let version = String::from_utf8(output.stdout).ok()?;
+            let version = version.trim();
+            (!version.is_empty()).then(|| version.to_owned())
+        })
+        .as_deref()
+}
+
 /// Compiles `reference.c` against the system libopenmpt, once per process.
 fn reference_binary() -> Option<&'static Path> {
     static BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -128,7 +178,7 @@ fn reference_binary() -> Option<&'static Path> {
     .as_deref()
 }
 
-/// Every MOD in `testdata/modules`, sorted.
+/// Every MOD, S3M, XM or IT module in `testdata/modules`, sorted.
 pub fn default_corpus() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/modules");
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)
@@ -139,7 +189,12 @@ pub fn default_corpus() -> Vec<PathBuf> {
         .filter(|p| {
             p.extension()
                 .and_then(OsStr::to_str)
-                .map(|e| e.eq_ignore_ascii_case("mod"))
+                .map(|e| {
+                    e.eq_ignore_ascii_case("mod")
+                        || e.eq_ignore_ascii_case("s3m")
+                        || e.eq_ignore_ascii_case("xm")
+                        || e.eq_ignore_ascii_case("it")
+                })
                 .unwrap_or(false)
         })
         .collect();
@@ -153,7 +208,7 @@ pub fn default_corpus() -> Vec<PathBuf> {
 /// used otherwise because it is much faster in debug builds.
 pub fn compare(path: &Path, sinc: bool) -> Result<Report, CompareError> {
     let data = fs::read(path)?;
-    let module = openmodplug_formats::parse_mod(&data).map_err(CompareError::Parse)?;
+    let module = openmodplug_formats::parse_module(&data).map_err(CompareError::Parse)?;
 
     let reference = render_reference(path, sinc)?;
     if reference.is_empty() {
@@ -197,6 +252,7 @@ pub fn compare(path: &Path, sinc: bool) -> Result<Report, CompareError> {
     let ref_env = envelope(&ref_l, &ref_r, ENVELOPE_FRAMES);
     let scale = rms(&ref_env) / rms(&ours_env).max(1e-12);
     let normalized: Vec<f32> = ours_env.iter().map(|v| v * scale).collect();
+    let wave = waveform(&ours_l, &ours_r, &ref_l, &ref_r);
 
     Ok(Report {
         name: path
@@ -210,6 +266,9 @@ pub fn compare(path: &Path, sinc: bool) -> Result<Report, CompareError> {
         envelope_nrmse: nrmse(&normalized, &ref_env),
         gain_db: 20.0 * (rms(&ours_env) / rms(&ref_env).max(1e-12)).log10(),
         balance_delta: balance(&ours_l, &ours_r) - balance(&ref_l, &ref_r),
+        waveform_corr: wave.corr,
+        waveform_nrmse: wave.nrmse,
+        waveform_lag: wave.lag,
         ours_finished,
     })
 }
@@ -324,6 +383,136 @@ fn balance(left: &[f32], right: &[f32]) -> f32 {
     let l: f32 = left.iter().map(|v| v * v).sum();
     let r: f32 = right.iter().map(|v| v * v).sum();
     (l - r) / (l + r).max(1e-12)
+}
+
+struct WaveformMatch {
+    corr: f32,
+    nrmse: f32,
+    lag: i32,
+}
+
+/// Compares the gain-matched stereo waveforms, searching a small range of
+/// frame offsets. `lag` shifts the reference relative to our output.
+fn waveform(ours_l: &[f32], ours_r: &[f32], ref_l: &[f32], ref_r: &[f32]) -> WaveformMatch {
+    let max_lag = Report::WAVEFORM_MAX_LAG_FRAMES as isize;
+    let mut best_lag = 0isize;
+    let mut best_score = f32::NEG_INFINITY;
+    // Try lags in order of increasing size so that a near-tie keeps the
+    // smallest offset instead of drifting on floating-point rounding.
+    for step in 0..=max_lag {
+        let lags: &[isize] = if step == 0 { &[0] } else { &[-step, step] };
+        for &lag in lags {
+            let (si, sj, n) = overlap(ours_l.len(), ref_l.len(), lag);
+            if n == 0 {
+                continue;
+            }
+            // Coarse search keeps the cost low for long songs.
+            let mut dot = 0.0f64;
+            let mut oo = 0.0f64;
+            let mut rr = 0.0f64;
+            let mut i = 0;
+            while i < n {
+                for (o, r) in [
+                    (ours_l[si + i] as f64, ref_l[sj + i] as f64),
+                    (ours_r[si + i] as f64, ref_r[sj + i] as f64),
+                ] {
+                    dot += o * r;
+                    oo += o * o;
+                    rr += r * r;
+                }
+                i += 8;
+            }
+            let score = if oo > 1e-20 && rr > 1e-20 {
+                (dot / (oo.sqrt() * rr.sqrt())) as f32
+            } else {
+                0.0
+            };
+            if score > best_score + 1e-9 {
+                best_score = score;
+                best_lag = lag;
+            }
+        }
+    }
+
+    let (si, sj, n) = overlap(ours_l.len(), ref_l.len(), best_lag);
+    if n == 0 {
+        return WaveformMatch {
+            corr: 0.0,
+            nrmse: f32::INFINITY,
+            lag: best_lag as i32,
+        };
+    }
+    let ours = &ours_l[si..si + n];
+    let refs = &ref_l[sj..sj + n];
+    let ours_r = &ours_r[si..si + n];
+    let ref_r = &ref_r[sj..sj + n];
+
+    let ours_energy: f64 = ours
+        .iter()
+        .chain(ours_r)
+        .map(|&v| (v as f64) * (v as f64))
+        .sum();
+    let ref_energy: f64 = refs
+        .iter()
+        .chain(ref_r)
+        .map(|&v| (v as f64) * (v as f64))
+        .sum();
+    if ours_energy <= 1e-20 || ref_energy <= 1e-20 {
+        return WaveformMatch {
+            corr: 0.0,
+            nrmse: f32::INFINITY,
+            lag: best_lag as i32,
+        };
+    }
+    let scale = (ref_energy / ours_energy).sqrt();
+
+    let mean = |values: &[f32]| values.iter().map(|&v| v as f64).sum::<f64>() / n.max(1) as f64;
+    let ours_l_mean = mean(ours);
+    let ref_l_mean = mean(refs);
+    let ours_r_mean = mean(ours_r);
+    let ref_r_mean = mean(ref_r);
+    let mut num = 0.0f64;
+    let mut oo = 0.0f64;
+    let mut rr = 0.0f64;
+    let mut err = 0.0f64;
+    for i in 0..n {
+        for (o, r, om, rm) in [
+            (ours[i], refs[i], ours_l_mean, ref_l_mean),
+            (ours_r[i], ref_r[i], ours_r_mean, ref_r_mean),
+        ] {
+            let a = o as f64 * scale - om * scale;
+            let b = r as f64 - rm;
+            num += a * b;
+            oo += a * a;
+            rr += b * b;
+            let a_raw = o as f64 * scale;
+            let b_raw = r as f64;
+            err += (a_raw - b_raw) * (a_raw - b_raw);
+        }
+    }
+    let corr = if oo > 1e-20 && rr > 1e-20 {
+        (num / (oo.sqrt() * rr.sqrt())) as f32
+    } else {
+        0.0
+    };
+    WaveformMatch {
+        corr,
+        nrmse: (err / ref_energy).sqrt() as f32,
+        lag: best_lag as i32,
+    }
+}
+
+/// Start indices and frame count of two equal-length slices aligned at `lag`.
+fn overlap(ours_len: usize, ref_len: usize, lag: isize) -> (usize, usize, usize) {
+    let (si, sj) = if lag >= 0 {
+        (0, lag as usize)
+    } else {
+        ((-lag) as usize, 0)
+    };
+    if si >= ours_len || sj >= ref_len {
+        return (si, sj, 0);
+    }
+    (si, sj, (ours_len - si).min(ref_len - sj))
 }
 
 /// Envelope window length in frames (43 ms at 48 kHz).

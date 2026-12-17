@@ -18,9 +18,9 @@ fn main() -> ExitCode {
                 }
             },
             "-h" | "--help" => {
-                println!("usage: xtask [--sinc] [--html report.html] [module.mod ...]");
+                println!("usage: xtask [--sinc] [--html report.html] [module ...]");
                 println!();
-                println!("Without paths, compares every MOD in testdata/modules.");
+                println!("Without paths, compares every module in testdata/modules.");
                 return ExitCode::SUCCESS;
             }
             _ => paths.push(PathBuf::from(arg)),
@@ -31,15 +31,32 @@ fn main() -> ExitCode {
     }
     if !xtask::reference_available() {
         eprintln!("libopenmpt not found; install it (with pkg-config) to run parity checks");
+        eprintln!(
+            "parity results are recorded against libopenmpt {} (Debian package {})",
+            xtask::LIBOPENMPT_VERSION,
+            xtask::LIBOPENMPT_PACKAGE_VERSION
+        );
         return ExitCode::from(2);
+    }
+    let reference_version = xtask::reference_version().unwrap_or("unknown");
+    println!(
+        "reference: libopenmpt {reference_version} (recorded {}, Debian package {})",
+        xtask::LIBOPENMPT_VERSION,
+        xtask::LIBOPENMPT_PACKAGE_VERSION
+    );
+    if !xtask::version_matches_recorded(reference_version) {
+        eprintln!(
+            "warning: local libopenmpt {reference_version} differs from recorded version {}",
+            xtask::LIBOPENMPT_VERSION
+        );
     }
 
     let mut failures = 0;
     let mut reports: Vec<Report> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     println!(
-        "{:<28} {:>8} {:>8} {:>6} {:>6} {:>7} {:>7}  verdict",
-        "module", "ours", "ref", "corr", "nrmse", "gain", "bal"
+        "{:<28} {:>8} {:>8} {:>6} {:>6} {:>7} {:>7} {:>6} {:>6} {:>4}  verdict",
+        "module", "ours", "ref", "corr", "nrmse", "gain", "bal", "wcorr", "wnrm", "lag"
     );
     for path in &paths {
         let name = path
@@ -53,7 +70,7 @@ fn main() -> ExitCode {
                     failures += 1;
                 }
                 println!(
-                    "{:<28} {:>8.3} {:>8.3} {:>6.3} {:>6.3} {:>7.2} {:>7.3}  {}",
+                    "{:<28} {:>8.3} {:>8.3} {:>6.3} {:>6.3} {:>7.2} {:>7.3} {:>6.3} {:>6.3} {:>+4}  {}",
                     report.name,
                     report.duration_seconds(),
                     report.reference_seconds(),
@@ -61,6 +78,9 @@ fn main() -> ExitCode {
                     report.envelope_nrmse,
                     report.gain_db,
                     report.balance_delta,
+                    report.waveform_corr,
+                    report.waveform_nrmse,
+                    report.waveform_lag,
                     if report.passed() { "ok" } else { "FAIL" }
                 );
                 reports.push(report);
@@ -84,7 +104,10 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        match fs::write(&path, render_html(sinc, &reports, &skipped)) {
+        match fs::write(
+            &path,
+            render_html(sinc, reference_version, &reports, &skipped),
+        ) {
             Ok(()) => println!("report written to {}", path.display()),
             Err(err) => {
                 eprintln!("cannot write {}: {err}", path.display());
@@ -106,14 +129,20 @@ fn escape(text: &str) -> String {
 }
 
 /// One self-contained page, so CI can publish it as-is.
-fn render_html(sinc: bool, reports: &[Report], skipped: &[String]) -> String {
+fn render_html(
+    sinc: bool,
+    reference_version: &str,
+    reports: &[Report],
+    skipped: &[String],
+) -> String {
     let passed = reports.iter().filter(|r| r.passed()).count();
     let mut rows = String::new();
     for report in reports {
         let verdict = if report.passed() { "ok" } else { "fail" };
         rows.push_str(&format!(
             "<tr class=\"{verdict}\"><td>{}</td><td>{:.3}</td><td>{:.3}</td>\
-             <td>{:.3}</td><td>{:.3}</td><td>{:.2}</td><td>{:.3}</td><td>{}</td></tr>\n",
+             <td>{:.3}</td><td>{:.3}</td><td>{:.2}</td><td>{:.3}</td>\
+             <td>{:.3}</td><td>{:.3}</td><td>{:+}</td><td>{}</td></tr>\n",
             escape(&report.name),
             report.duration_seconds(),
             report.reference_seconds(),
@@ -121,6 +150,9 @@ fn render_html(sinc: bool, reports: &[Report], skipped: &[String]) -> String {
             report.envelope_nrmse,
             report.gain_db,
             report.balance_delta,
+            report.waveform_corr,
+            report.waveform_nrmse,
+            report.waveform_lag,
             if report.passed() { "ok" } else { "FAIL" },
         ));
     }
@@ -149,26 +181,32 @@ footer {{ margin-top: 2rem; color: #57606a; font-size: .9rem; }}
 code {{ background: #f6f8fa; padding: 0 .2rem; border-radius: 3px; }}
 </style>
 <h1>openmodplug ↔ libopenmpt parity</h1>
-<p class="lead">Both players render the same MOD at 48 kHz stereo; only the
-loudness envelope, duration and stereo balance are compared, not samples.</p>
+<p class="lead">Both players render the same tracker module at 48 kHz stereo; the loudness
+envelope, stereo balance and gain-matched waveform samples are compared against
+libopenmpt <code>{reference_version}</code> (recorded version <code>{recorded_version}</code>, Debian package <code>{package_version}</code>).</p>
 <p class="summary"><b>{passed}/{total}</b> modules match libopenmpt
 ({failed} failed, {skipped} skipped) · kernel: <code>{kernel}</code></p>
 <table>
 <thead><tr><th>module</th><th>ours (s)</th><th>ref (s)</th><th>envelope corr</th>
-<th>nrmse</th><th>gain (dB)</th><th>balance Δ</th><th>verdict</th></tr></thead>
+<th>nrmse</th><th>gain (dB)</th><th>balance Δ</th><th>wave corr</th>
+<th>wave nrmse</th><th>lag</th><th>verdict</th></tr></thead>
 <tbody>
 {rows}</tbody>
 </table>
 <h2>Skipped</h2>
 <ul>
 {skipped_rows}</ul>
-<footer>Passing needs envelope correlation ≥ 0.90, NRMSE ≤ 0.50, duration within
-0.15 s of libopenmpt, level within 2 dB and stereo balance within 0.25.</footer>
+<footer>Passing needs envelope correlation ≥ 0.90, NRMSE ≤ 0.50, waveform
+correlation ≥ 0.95, waveform NRMSE ≤ 0.35, duration within 0.15 s of
+libopenmpt, level within 2 dB and stereo balance within 0.25.</footer>
 </html>
 "#,
         total = reports.len(),
         failed = reports.len() - passed,
         skipped = skipped.len(),
+        reference_version = escape(reference_version),
+        recorded_version = xtask::LIBOPENMPT_VERSION,
+        package_version = xtask::LIBOPENMPT_PACKAGE_VERSION,
         kernel = if sinc {
             "8-tap windowed sinc"
         } else {

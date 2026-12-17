@@ -7,7 +7,7 @@ fn trace() {
         return;
     };
     let data = fs::read(path).unwrap();
-    let module = openmodplug_formats::parse_mod(&data).unwrap();
+    let module = openmodplug_formats::parse_module(&data).unwrap();
     if let Ok(dump) = std::env::var("TRACE_DUMP") {
         let mut player = openmodplug::Player::new(
             module,
@@ -37,6 +37,18 @@ fn trace() {
         module.samples.len(),
         module.channel_settings.len()
     );
+    if std::env::var("TRACE_CELLS").is_ok() {
+        for (pi, pat) in module.patterns.iter().enumerate() {
+            for row in 0..pat.rows {
+                for ch in 0..pat.channels {
+                    let cell = pat.cell(row, ch).unwrap();
+                    if *cell != openmodplug::core_types::Cell::default() {
+                        eprintln!(" pat {pi} row {row} ch {ch}: {cell:?}");
+                    }
+                }
+            }
+        }
+    }
     for (i, s) in module.samples.iter().enumerate() {
         eprintln!(
             " sample {} frames={} vol={} c5={} ft={} loop={:?}",

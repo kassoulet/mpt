@@ -1,7 +1,7 @@
 //! Binary format parsers.
 //!
-//! Only ProTracker MOD is implemented so far; S3M / XM / IT return
-//! [`FormatError::Unsupported`] once detection reaches them.
+//! ProTracker MOD, Scream Tracker 3 S3M, FastTracker 2 XM and Impulse
+//! Tracker IT are implemented.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -11,8 +11,14 @@ extern crate alloc;
 use alloc::{string::String, vec, vec::Vec};
 use openmodplug_core::{
     Cell, ChannelSetting, LoopMode, Module, ModuleFormat, Note, OrderEntry, Pattern,
-    PlaybackQuirks, Sample, SampleData, SampleLoop,
+    PlaybackQuirks, Sample, SampleData, SampleLoop, VolumeCommand,
 };
+
+mod it;
+mod s3m;
+
+pub use it::parse_it;
+pub use s3m::parse_s3m;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatError {
@@ -129,43 +135,95 @@ fn detect_layout(data: &[u8]) -> Result<Layout, FormatError> {
     Err(FormatError::TooShort)
 }
 
+/// Parses a module, choosing the parser from the file signature.
+pub fn parse_module(data: &[u8]) -> Result<Module, FormatError> {
+    if data.starts_with(b"Extended Module: ") {
+        parse_xm(data)
+    } else if data.starts_with(b"IMPM") {
+        parse_it(data)
+    } else if data.len() >= 48 && &data[44..48] == b"SCRM" {
+        parse_s3m(data)
+    } else {
+        parse_mod(data)
+    }
+}
+
 /// Parses a ProTracker MOD (15 or 31 sample headers, M.K./FLT4/6CHN/xxCH/TDZx/...).
 pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
     let layout = detect_layout(data)?;
 
     let title = text(&data[..20]);
+    let magic: Option<[u8; 4]> = if layout.sample_count == 31 {
+        data.get(1080..1084).and_then(|bytes| bytes.try_into().ok())
+    } else {
+        None
+    };
+    // His Master's Noise Tracker stores the finetune sign inverted.
+    let is_hmnt = matches!(magic, Some(m) if matches!(&m, b"M&K!" | b"FEST"));
+    let is_4chn = layout.channels == 4;
     let mut samples = Vec::with_capacity(layout.sample_count);
     let mut sample_bytes = Vec::with_capacity(layout.sample_count);
     let mut has_rep_len0 = false;
     for i in 0..layout.sample_count {
         let header = 20 + i * 30;
-        let length = read_u16(data, header + 22)? as usize * 2;
-        // MOD finetune: 0..7 = +0..+7/8 semitone, 8..15 = -8..-1/8.
-        let finetune = (data[header + 24] & 0x0F) as i8;
-        let finetune = if finetune >= 8 {
-            finetune - 16
+        let length_words = read_u16(data, header + 22)?;
+        let mut length = length_words as usize * 2;
+        // OpenMPT drops two-byte samples entirely.
+        if length == 2 {
+            length = 0;
+        }
+        let raw_finetune = data[header + 24];
+        // Our finetune field is in 1/128 semitone.
+        let finetune: i8 = if is_hmnt {
+            (raw_finetune.wrapping_shl(3) as i8).wrapping_neg()
         } else {
-            finetune
+            let nibble = (raw_finetune & 0x0F) as i8;
+            let signed = if nibble >= 8 { nibble - 16 } else { nibble };
+            signed * 16
         };
-        let volume = data[header + 25].min(64);
-        let loop_start = read_u16(data, header + 26)? as usize * 2;
-        let loop_len = read_u16(data, header + 28)? as usize * 2;
-        if length > 0 && loop_len == 0 {
+        let raw_volume = data[header + 25];
+        let volume = raw_volume.min(64);
+        let raw_loop_start = read_u16(data, header + 26)?;
+        let loop_len_words = read_u16(data, header + 28)?;
+        if length_words > 0 && loop_len_words == 0 {
             has_rep_len0 = true;
         }
-        let loop_info = (loop_len > 2).then(|| SampleLoop {
-            start: loop_start as u32,
-            end: (loop_start + loop_len) as u32,
-            mode: LoopMode::Forward,
-        });
+        let mut loop_start = raw_loop_start as usize * 2;
+        let loop_len = loop_len_words as usize * 2;
+        // OpenMPT repairs SoundTracker loops that stored a byte offset in
+        // the word-sized loop-start field.
+        if loop_len > 2 && loop_start + loop_len > length && loop_start / 2 + loop_len <= length {
+            loop_start /= 2;
+        }
+        let loop_info = if length > 0 {
+            let mut start = loop_start;
+            let mut end = loop_start + loop_len;
+            if start >= length {
+                start = length - 1;
+            }
+            if start > end || end < 4 || end - start < 4 {
+                start = 0;
+                end = 0;
+            }
+            // Ignore tiny loops at the very start of 4-channel samples.
+            if end <= 8 && start == 0 && length > end && is_4chn {
+                end = 0;
+            }
+            (end > start).then_some(SampleLoop {
+                start: start as u32,
+                end: end as u32,
+                mode: LoopMode::Forward,
+            })
+        } else {
+            None
+        };
         sample_bytes.push(length);
         samples.push(Sample {
             name: text(&data[header..header + 22]),
             default_volume: volume,
             global_volume: 64,
             c5_speed: MOD_C5_SPEED,
-            // Our finetune field is in 1/128 semitone.
-            finetune: finetune * 16,
+            finetune,
             loop_info,
             data: SampleData::Mono8(Vec::new()),
             ..Default::default()
@@ -319,6 +377,748 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
     })
 }
 
+const XM_SAMPLE_LOOP: u8 = 0x01;
+const XM_SAMPLE_BIDI_LOOP: u8 = 0x02;
+const XM_SAMPLE_16BIT: u8 = 0x10;
+const XM_SAMPLE_STEREO: u8 = 0x20;
+
+const XM_MAX_PATTERN_ROWS: u16 = 1024;
+
+struct XmSampleHeader {
+    length: u32,
+    loop_start: u32,
+    loop_length: u32,
+    volume: u8,
+    finetune: i8,
+    flags: u8,
+    pan: u8,
+    relative_note: i8,
+    reserved: u8,
+    name: String,
+}
+
+pub(crate) fn read_u32_le(data: &[u8], at: usize) -> u32 {
+    let mut bytes = [0u8; 4];
+    if let Some(src) = data.get(at..at + 4) {
+        bytes.copy_from_slice(src);
+    } else if at < data.len() {
+        let n = (data.len() - at).min(4);
+        bytes[..n].copy_from_slice(&data[at..at + n]);
+    }
+    u32::from_le_bytes(bytes)
+}
+
+pub(crate) fn read_u16_le(data: &[u8], at: usize) -> u16 {
+    let mut bytes = [0u8; 2];
+    if let Some(src) = data.get(at..at + 2) {
+        bytes.copy_from_slice(src);
+    } else if at < data.len() {
+        bytes[0] = data[at];
+    }
+    u16::from_le_bytes(bytes)
+}
+
+pub(crate) fn zero_padded(data: &[u8], at: usize, len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; len];
+    if at < data.len() {
+        let n = (data.len() - at).min(len);
+        out[..n].copy_from_slice(&data[at..at + n]);
+    }
+    out
+}
+
+pub(crate) fn copy_as_slice(data: &[u8], at: usize, len: usize) -> Vec<u8> {
+    if at >= data.len() || len == 0 {
+        return Vec::new();
+    }
+    data[at..(at + len).min(data.len())].to_vec()
+}
+
+fn xm_envelope(
+    env: &[u8],
+    env_base: usize,
+    points: u8,
+    flags: u8,
+    sustain: u8,
+    loop_start: u8,
+    loop_end: u8,
+) -> openmodplug_core::Envelope {
+    let count = (points as usize).min(12);
+    let mut nodes = Vec::with_capacity(count);
+    let mut last_tick: u16 = 0;
+    for i in 0..count {
+        let mut tick = read_u16_le(env, env_base + i * 4);
+        let value = read_u16_le(env, env_base + i * 4 + 2) as i16;
+        if i > 0 && tick < last_tick && (tick & 0xFF00) == 0 {
+            tick |= last_tick & 0xFF00;
+            if tick < last_tick {
+                tick = tick.wrapping_add(0x100);
+            }
+        }
+        last_tick = tick;
+        nodes.push(openmodplug_core::EnvelopeNode { tick, value });
+    }
+    let enabled = (flags & 1) != 0 && !nodes.is_empty();
+    let sustain_range = if sustain < 12 && (flags & 2) != 0 {
+        Some((sustain, sustain))
+    } else {
+        None
+    };
+    let loop_range = if loop_end < 12 && loop_end >= loop_start && (flags & 4) != 0 {
+        Some((loop_start, loop_end))
+    } else {
+        None
+    };
+    openmodplug_core::Envelope {
+        enabled,
+        carry: false,
+        is_filter: false,
+        nodes,
+        loop_range,
+        sustain_range,
+    }
+}
+
+/// Decodes one XM delta-PCM sample. Missing source bytes leave silent frames.
+fn xm_decode_sample(
+    header: &XmSampleHeader,
+    source: &[u8],
+) -> (
+    openmodplug_core::SampleData,
+    Option<openmodplug_core::SampleLoop>,
+) {
+    let bit16 = header.flags & XM_SAMPLE_16BIT != 0;
+    let stereo = header.flags & XM_SAMPLE_STEREO != 0;
+    let elem_bytes = if bit16 { 2usize } else { 1usize };
+    let frame_bytes = elem_bytes * if stereo { 2 } else { 1 };
+    let frames = header.length as usize / frame_bytes;
+
+    let data = match (bit16, stereo) {
+        (false, false) => {
+            let mut out = vec![0i8; frames];
+            let mut acc = 0u8;
+            for (i, slot) in out.iter_mut().enumerate() {
+                if let Some(&b) = source.get(i) {
+                    acc = acc.wrapping_add(b);
+                    *slot = acc as i8;
+                }
+            }
+            openmodplug_core::SampleData::Mono8(out)
+        }
+        (true, false) => {
+            let mut out = vec![0i16; frames];
+            let mut acc = 0u16;
+            for (i, slot) in out.iter_mut().enumerate() {
+                let at = i * 2;
+                if at + 1 < source.len() {
+                    let delta = u16::from_le_bytes([source[at], source[at + 1]]);
+                    acc = acc.wrapping_add(delta);
+                    *slot = acc as i16;
+                }
+            }
+            openmodplug_core::SampleData::Mono16(out)
+        }
+        (false, true) => {
+            let mut out = vec![[0i8; 2]; frames];
+            let mut left = 0u8;
+            let mut right = 0u8;
+            for (i, slot) in out.iter_mut().enumerate() {
+                if let Some(&b) = source.get(i) {
+                    left = left.wrapping_add(b);
+                    slot[0] = left as i8;
+                }
+                if let Some(&b) = source.get(frames + i) {
+                    right = right.wrapping_add(b);
+                    slot[1] = right as i8;
+                }
+            }
+            openmodplug_core::SampleData::Stereo8(out)
+        }
+        (true, true) => {
+            let mut out = vec![[0i16; 2]; frames];
+            let mut left = 0u16;
+            let mut right = 0u16;
+            let left_bytes = frames * 2;
+            for (i, slot) in out.iter_mut().enumerate() {
+                let at = i * 2;
+                if at + 1 < source.len() {
+                    let delta = u16::from_le_bytes([source[at], source[at + 1]]);
+                    left = left.wrapping_add(delta);
+                    slot[0] = left as i16;
+                }
+                let right_at = left_bytes + at;
+                if right_at + 1 < source.len() {
+                    let delta = u16::from_le_bytes([source[right_at], source[right_at + 1]]);
+                    right = right.wrapping_add(delta);
+                    slot[1] = right as i16;
+                }
+            }
+            openmodplug_core::SampleData::Stereo16(out)
+        }
+    };
+
+    let loop_info = if header.flags & (XM_SAMPLE_LOOP | XM_SAMPLE_BIDI_LOOP) != 0 {
+        let start = header.loop_start as usize / frame_bytes;
+        let end = (header.loop_start.saturating_add(header.loop_length)) as usize / frame_bytes;
+        if end > start {
+            Some(openmodplug_core::SampleLoop {
+                start: start as u32,
+                end: end as u32,
+                mode: if header.flags & XM_SAMPLE_BIDI_LOOP != 0 {
+                    LoopMode::PingPong
+                } else {
+                    LoopMode::Forward
+                },
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    (data, loop_info)
+}
+
+/// Parses a FastTracker 2 XM module (version 1.04).
+pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
+    if !data.starts_with(b"Extended Module: ") || data.len() < 80 {
+        return Err(FormatError::TooShort);
+    }
+    let header_size = read_u32_le(data, 60);
+    let version = read_u16_le(data, 58);
+    let orders_count = read_u16_le(data, 64) as usize;
+    let channels = read_u16_le(data, 68);
+    let pattern_count = read_u16_le(data, 70) as usize;
+    let instruments_count = read_u16_le(data, 72) as usize;
+    let flags = read_u16_le(data, 74);
+    let speed_header = read_u16_le(data, 76);
+    let tempo_header = read_u16_le(data, 78);
+
+    if channels == 0 || channels > 127 {
+        return Err(FormatError::Unsupported);
+    }
+    if orders_count > 256 {
+        return Err(FormatError::Unsupported);
+    }
+    if data.len() < 80 + orders_count + 4 * (pattern_count + instruments_count) {
+        return Err(FormatError::TooShort);
+    }
+    if version < 0x0104 {
+        return Err(FormatError::Unsupported);
+    }
+
+    let title = text(&data[17..37]);
+    let tracker = &data[38..58];
+    let linear_slides = (flags & 0x0001) != 0;
+
+    let mut orders = Vec::with_capacity(orders_count + 1);
+    for i in 0..orders_count.min(256) {
+        let o = data[80 + i] as u16;
+        if (o as usize) < pattern_count {
+            orders.push(OrderEntry::Pattern(o));
+        } else {
+            orders.push(OrderEntry::Skip);
+        }
+    }
+    if orders.is_empty() {
+        // FT2 clones / OpenMPT allow empty order lists; other files fall back
+        // to pattern 0 like libopenmpt does.
+        let empty_allowed = data[17..37].contains(&0)
+            || tracker.starts_with(b"OpenMPT ")
+            || tracker.starts_with(b"MilkyTracker ")
+            || tracker.starts_with(b"Skale Tracker")
+            || tracker.starts_with(b"Sk@le Tracker");
+        if !empty_allowed {
+            orders.push(OrderEntry::Pattern(0));
+        }
+    }
+    orders.push(OrderEntry::End);
+
+    let mut pos = 60usize.saturating_add(header_size as usize);
+    let mut sample_reserved = 0u8;
+    let mut any_bidi_loop_flags = false;
+    let mut patterns = Vec::with_capacity(pattern_count);
+    for _ in 0..pattern_count {
+        if pos >= data.len() {
+            patterns.push(Pattern::new(64, channels));
+            continue;
+        }
+        let pattern_header_size = read_u32_le(data, pos) as usize;
+        let (rows_raw, packed_size) = if version == 0x0102 {
+            let rows = data.get(pos + 5).copied().unwrap_or(0) as u16 + 1;
+            (rows, read_u16_le(data, pos + 6))
+        } else {
+            (read_u16_le(data, pos + 5), read_u16_le(data, pos + 7))
+        };
+        let rows = if rows_raw == 0 {
+            64
+        } else {
+            rows_raw.min(XM_MAX_PATTERN_ROWS)
+        };
+        let data_start = pos.saturating_add(pattern_header_size);
+        let packed = copy_as_slice(data, data_start, packed_size as usize);
+        pos = data_start.saturating_add(packed_size as usize);
+
+        let mut pattern = Pattern::new(rows, channels);
+        let mut q = 0usize;
+        let read_byte = |q: &mut usize| -> u8 {
+            let b = packed.get(*q).copied().unwrap_or(0);
+            *q = q.saturating_add(1);
+            b
+        };
+        for cell in &mut pattern.cells {
+            let info = read_byte(&mut q);
+            let mut note = 0u8;
+            let mut instr = 0u8;
+            let mut vol = 0u8;
+            let mut cmd = 0u8;
+            let mut param = 0u8;
+            if info & 0x80 != 0 {
+                if info & 0x01 != 0 {
+                    note = read_byte(&mut q);
+                }
+                if info & 0x02 != 0 {
+                    instr = read_byte(&mut q);
+                }
+                if info & 0x04 != 0 {
+                    vol = read_byte(&mut q);
+                }
+                if info & 0x08 != 0 {
+                    cmd = read_byte(&mut q);
+                }
+                if info & 0x10 != 0 {
+                    param = read_byte(&mut q);
+                }
+            } else {
+                note = info;
+                instr = read_byte(&mut q);
+                vol = read_byte(&mut q);
+                cmd = read_byte(&mut q);
+                param = read_byte(&mut q);
+            }
+
+            let ast_note = match note {
+                0 => Note::None,
+                1..=96 => Note::Pitch(note + 11),
+                97 => Note::KeyOff,
+                _ => Note::None,
+            };
+            if instr == 0xFF {
+                instr = 0;
+            }
+            let volume_cmd = if (0x10..=0x50).contains(&vol) {
+                VolumeCommand {
+                    op: openmodplug_core::volume::SET_VOLUME,
+                    param: vol - 0x10,
+                }
+            } else if vol >= 0x60 {
+                let local = vol & 0x0F;
+                let op = match vol >> 4 {
+                    0x6 => openmodplug_core::volume::VOLUME_SLIDE_DOWN,
+                    0x7 => openmodplug_core::volume::VOLUME_SLIDE_UP,
+                    0x8 => openmodplug_core::volume::FINE_VOLUME_SLIDE_DOWN,
+                    0x9 => openmodplug_core::volume::FINE_VOLUME_SLIDE_UP,
+                    0xA => openmodplug_core::volume::VIBRATO_SPEED,
+                    0xB => openmodplug_core::volume::VIBRATO_DEPTH,
+                    0xC => openmodplug_core::volume::SET_PAN,
+                    0xD => openmodplug_core::volume::PAN_SLIDE_LEFT,
+                    0xE => openmodplug_core::volume::PAN_SLIDE_RIGHT,
+                    _ => openmodplug_core::volume::TONE_PORTA,
+                };
+                VolumeCommand {
+                    op,
+                    param: if op == openmodplug_core::volume::SET_PAN {
+                        local * 4
+                    } else {
+                        local
+                    },
+                }
+            } else {
+                VolumeCommand::default()
+            };
+            *cell = Cell {
+                note: ast_note,
+                instrument: instr,
+                volume_cmd,
+                effect: openmodplug_core::EffectCommand { op: cmd, param },
+            };
+        }
+        patterns.push(pattern);
+    }
+
+    let title_has_nul = data[17..37].contains(&0);
+    let initial_made_ft2_generic = tracker == b"FastTracker v2.00   "
+        && header_size == 276
+        && (version < 0x0104 || !title_has_nul)
+        || tracker == b"Fasttracker II clone";
+    let initial_made_new_modplug =
+        tracker == b"FastTracker v2.00   " && header_size == 276 && version >= 0x0104;
+    let mut made_ft2_tracking = initial_made_ft2_generic;
+    let mut made_new_modplug_tracking = initial_made_new_modplug;
+    let mut ft2_invalidated_empty = false;
+    let mut ft2_invalidated_type = false;
+    let mut first_instr_type: Option<u8> = None;
+    let mut instruments = Vec::with_capacity(instruments_count.min(255));
+    let mut samples: Vec<Sample> = Vec::new();
+    for _ in 0..instruments_count.min(255) {
+        let raw_header_size = if pos + 4 <= data.len() {
+            read_u32_le(data, pos)
+        } else {
+            0
+        };
+        let header_size = if raw_header_size == 0 {
+            263
+        } else {
+            raw_header_size as usize
+        };
+        let mut header_full = vec![0u8; 263];
+        let copy_len = header_size.min(263).min(data.len().saturating_sub(pos));
+        if copy_len > 0 {
+            header_full[..copy_len].copy_from_slice(&data[pos..pos + copy_len]);
+        }
+        pos = pos.saturating_add(header_size.max(4));
+
+        let name = text(&header_full[4..26]);
+        let num_samples = (read_u16_le(&header_full, 27) as usize).min(32);
+        if num_samples == 0 {
+            if raw_header_size == 263
+                && read_u32_le(&header_full, 29) == 0
+                && made_new_modplug_tracking
+            {
+                // Empty ModPlug instrument confirms an MPT save.
+            } else if made_ft2_tracking && raw_header_size != 33 {
+                // OpenMPT clears all tracker flags for a non-FT2 empty instrument.
+                made_ft2_tracking = false;
+                made_new_modplug_tracking = false;
+                ft2_invalidated_empty = true;
+            }
+        }
+        let instr_type = header_full[26];
+        if let Some(first) = first_instr_type {
+            if instr_type != first && made_ft2_tracking {
+                // Inconsistent instrument type bytes: an FT2 clone, not FT2.
+                made_ft2_tracking = false;
+                ft2_invalidated_type = true;
+            }
+        } else {
+            first_instr_type = Some(instr_type);
+        }
+
+        let mut sample_headers = Vec::with_capacity(num_samples);
+        for _ in 0..num_samples {
+            let sh = zero_padded(data, pos, 40);
+            pos = pos.saturating_add(40);
+            sample_headers.push(XmSampleHeader {
+                length: read_u32_le(&sh, 0),
+                loop_start: read_u32_le(&sh, 4),
+                loop_length: read_u32_le(&sh, 8),
+                volume: sh[12],
+                finetune: sh[13] as i8,
+                flags: sh[14],
+                pan: sh[15],
+                relative_note: sh[16] as i8,
+                reserved: sh[17],
+                name: text(&sh[18..40]),
+            });
+        }
+
+        let base_sample = samples.len() as u16;
+        for sh in &sample_headers {
+            sample_reserved |= sh.reserved;
+            if sh.flags & 3 == 3 {
+                any_bidi_loop_flags = true;
+            }
+            let source = copy_as_slice(data, pos, sh.length as usize);
+            pos = pos.saturating_add(sh.length as usize);
+            let (sample_data, loop_info) = xm_decode_sample(sh, &source);
+            samples.push(Sample {
+                name: sh.name.clone(),
+                default_volume: sh.volume.min(64),
+                global_volume: 64,
+                default_pan: Some(sh.pan),
+                c5_speed: 8363,
+                relative_note: sh.relative_note,
+                finetune: sh.finetune,
+                loop_info,
+                sustain_loop: None,
+                data: sample_data,
+                ..Default::default()
+            });
+        }
+
+        let mut instrument = openmodplug_core::Instrument {
+            name,
+            fadeout: read_u16_le(&header_full, 239),
+            global_volume: 128,
+            default_pan: None,
+            ..Default::default()
+        };
+        for i in 0..96usize {
+            let ast_note = (i + 12) as u8;
+            let local = header_full[33 + i] as usize;
+            let global = if local < num_samples {
+                base_sample + local as u16 + 1
+            } else {
+                0
+            };
+            instrument.note_sample_map[ast_note as usize] = (ast_note, global);
+        }
+        instrument.volume_envelope = xm_envelope(
+            &header_full,
+            33 + 96,
+            header_full[225],
+            header_full[233],
+            header_full[227],
+            header_full[228],
+            header_full[229],
+        );
+        instrument.panning_envelope = xm_envelope(
+            &header_full,
+            33 + 96 + 48,
+            header_full[226],
+            header_full[234],
+            header_full[230],
+            header_full[231],
+            header_full[232],
+        );
+        instrument.autovibrato = openmodplug_core::AutoVibrato {
+            waveform: header_full[235],
+            sweep: header_full[236],
+            depth: header_full[237],
+            rate: header_full[238],
+        };
+        instruments.push(instrument);
+    }
+
+    let channel_settings = (0..channels)
+        .map(|_| ChannelSetting {
+            initial_pan: 128,
+            initial_volume: 64,
+            ..Default::default()
+        })
+        .collect();
+
+    // OpenMPT stores its extended song properties in an "STPM" chunk
+    // after the sample data. It can override the mix level (PMM.) and
+    // playback compatibility flags (MSF.).
+    let mut has_stpm = false;
+    let mut stpm_mix: Option<u8> = None;
+    let mut stpm_msf: Option<&[u8]> = None;
+    if let Some(rel) = data[pos.min(data.len())..]
+        .windows(4)
+        .position(|w| w == b"STPM")
+    {
+        has_stpm = true;
+        let mut q = pos + rel + 4;
+        while q + 6 <= data.len() {
+            let code = &data[q..q + 4];
+            let sz = read_u16_le(data, q + 4) as usize;
+            q += 6;
+            if q + sz > data.len() {
+                break;
+            }
+            if code == b".MMP" && sz >= 1 {
+                stpm_mix = Some(data[q]);
+            } else if code == b".FSM" {
+                stpm_msf = Some(&data[q..q + sz]);
+            }
+            q += sz;
+        }
+    }
+
+    let mut made_ft2_generic = false;
+    let mut made_new_modplug = false;
+    let mut made_openmpt = false;
+    let mut made_milky = false;
+    let mut made_confirmed = false;
+    let mut made_modplug_1_09 = false;
+    let mut made_skale = false;
+    let mut tracker_version: u32 = 0;
+    if tracker == b"FastTracker v2.00   " && header_size == 276 {
+        if version < 0x0104 {
+            made_ft2_generic = true;
+            made_confirmed = true;
+        } else if title_has_nul {
+            made_new_modplug = true;
+        } else {
+            made_ft2_generic = true;
+            made_new_modplug = true;
+        }
+        made_confirmed = made_confirmed || (version < 0x0104);
+    } else if tracker == b"Fasttracker II clone" {
+        made_ft2_generic = true;
+        made_confirmed = true;
+    } else if tracker.starts_with(b"OpenMPT ") {
+        // Version components are parsed as hex values, like OpenMPT does.
+        let mut raw: u32 = 0;
+        for (i, part) in tracker[8..20].split(|&b| b == b'.').take(4).enumerate() {
+            let mut v: u32 = 0;
+            for &c in part {
+                let d = match c {
+                    b'0'..=b'9' => c - b'0',
+                    b'a'..=b'z' => c - b'a' + 10,
+                    b'A'..=b'Z' => c - b'A' + 10,
+                    _ => break,
+                };
+                v = (v << 4) | d as u32;
+            }
+            raw |= (v & 0xFF) << ((3 - i) * 8);
+        }
+        tracker_version = raw;
+        made_openmpt = true;
+        made_confirmed = true;
+    } else if tracker.starts_with(b"MilkyTracker ") {
+        made_milky = true;
+        made_confirmed = true;
+    } else if tracker.starts_with(b"Skale Tracker") || tracker.starts_with(b"Sk@le Tracker") {
+        made_skale = true;
+        made_confirmed = true;
+    } else {
+        made_confirmed = true;
+    }
+    if ft2_invalidated_empty {
+        made_ft2_generic = false;
+        made_new_modplug = false;
+        made_confirmed = false;
+    } else if ft2_invalidated_type {
+        made_ft2_generic = false;
+    }
+    if made_new_modplug && sample_reserved == 0 && title_has_nul {
+        made_confirmed = true;
+    }
+    if made_new_modplug && any_bidi_loop_flags {
+        made_modplug_1_09 = true;
+    }
+    // Song comments and similar trailing chunks also confirm a ModPlug save.
+    let tail = &data[pos.min(data.len())..];
+    if tail.starts_with(b"text")
+        || tail.starts_with(b"MIDI")
+        || tail.starts_with(b"PNAM")
+        || tail.starts_with(b"CNAM")
+    {
+        made_confirmed = true;
+    }
+    if made_confirmed && made_new_modplug {
+        // ModPlug 1.09/1.16 version marks land in lastSaved, which selects
+        // the legacy Original mix level below.
+        if made_modplug_1_09 {
+            tracker_version = 0x01090000;
+        } else if tracker_version == 0 {
+            tracker_version = 0x01160000;
+        }
+    }
+
+    let mut mix_ft2 = false;
+    if made_ft2_generic {
+        mix_ft2 = true;
+    }
+    if made_milky && &tracker[12..20] != b"        " {
+        mix_ft2 = true;
+    }
+    if made_openmpt {
+        mix_ft2 = tracker_version >= 0x01220719;
+    }
+    let mut mix_original = false;
+    if tracker_version != 0 && !made_openmpt && made_new_modplug {
+        mix_original = true;
+        mix_ft2 = false;
+    }
+    let mut mix_compatible = (ft2_invalidated_empty || ft2_invalidated_type)
+        && tracker_version == 0
+        && !made_openmpt
+        && !made_milky;
+    if let Some(m) = stpm_mix {
+        mix_ft2 = m == 5;
+        mix_original = m == 0;
+        mix_compatible = false;
+    }
+
+    let mut xm_ft2_ramping = (made_ft2_generic || mix_compatible) && !has_stpm;
+    let mut xm_ft2_reload_settings = (made_ft2_generic || mix_compatible) && !has_stpm;
+    if has_stpm {
+        if let Some(msf) = stpm_msf {
+            let bit = |idx: usize| -> bool {
+                msf.get(idx / 8)
+                    .map(|b| (b >> (idx % 8)) & 1 != 0)
+                    .unwrap_or(false)
+            };
+            // kFT2VolumeRamping = 4, kFT2ReloadSampleSettings = 65.
+            xm_ft2_ramping = bit(4);
+            xm_ft2_reload_settings = bit(65);
+        }
+    }
+    let mut ft2_pattern_loop_bug = true;
+    let mut ft2_arpeggio_lut_wrap = true;
+    if mix_original {
+        // Original mix also clears all playback compatibility flags.
+        mix_compatible = false;
+        xm_ft2_ramping = false;
+        xm_ft2_reload_settings = false;
+        ft2_pattern_loop_bug = false;
+        ft2_arpeggio_lut_wrap = false;
+    }
+    if made_skale {
+        ft2_arpeggio_lut_wrap = false;
+    }
+    if has_stpm {
+        // LoadExtendedSongProperties resets all playback flags, then an
+        // MSF. chunk restores the saved bits.
+        ft2_pattern_loop_bug = false;
+        ft2_arpeggio_lut_wrap = false;
+        if let Some(msf) = stpm_msf {
+            let bit = |idx: usize| -> bool {
+                msf.get(idx / 8)
+                    .map(|b| (b >> (idx % 8)) & 1 != 0)
+                    .unwrap_or(false)
+            };
+            // kFT2Arpeggio = 51, kFT2PatternLoopWithJumps = 68.
+            ft2_arpeggio_lut_wrap = bit(51);
+            ft2_pattern_loop_bug = bit(68);
+        }
+    }
+    if made_ft2_generic {
+        // Load_xm reapplies the FT2 mix level and FT2 ramping after any
+        // ModPlug version reset. The other compatibility flags stay reset.
+        mix_ft2 = true;
+        mix_original = false;
+        xm_ft2_ramping = version >= 0x0104;
+    }
+
+    let has_midi_config = data[pos.min(data.len())..].windows(4).any(|w| w == b"MIDI");
+    Ok(Module {
+        title,
+        format: ModuleFormat::Xm,
+        quirks: PlaybackQuirks {
+            ft2_pattern_loop_bug,
+            ft2_arpeggio_lut_wrap,
+            xm_ft2_panning: mix_ft2,
+            xm_original_mix: mix_original,
+            xm_compatible_mix: mix_compatible,
+            xm_zxx_disabled: made_ft2_generic && !has_midi_config,
+            xm_ft2_ramping,
+            xm_ft2_reload_settings,
+            ..Default::default()
+        },
+        initial_speed: if speed_header == 0 { 6 } else { speed_header },
+        initial_tempo: if tempo_header == 0 {
+            125
+        } else {
+            tempo_header.clamp(32, 255)
+        },
+        global_volume: 128,
+        mix_volume: 128,
+        panning_separation: 128,
+        linear_slides,
+        channel_settings,
+        orders,
+        patterns,
+        instruments,
+        samples,
+        ..Default::default()
+    })
+}
+
 fn note_from_period(period: u16) -> Note {
     if period == 0 {
         return Note::None;
@@ -342,7 +1142,7 @@ fn read_u16(data: &[u8], at: usize) -> Result<u16, FormatError> {
     Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes)
         .trim_end_matches('\0')
         .trim()
@@ -452,5 +1252,97 @@ mod tests {
         let mut truncated = build_mod(428, 0);
         truncated.pop();
         assert!(matches!(parse_mod(&truncated), Err(FormatError::TooShort)));
+    }
+
+    fn build_xm() -> Vec<u8> {
+        let mut xm = vec![0u8; 80];
+        xm[..17].copy_from_slice(b"Extended Module: ");
+        xm[17..21].copy_from_slice(b"xm  ");
+        xm[37] = 0x1A;
+        xm[38..58].copy_from_slice(b"FastTracker v2.00   ");
+        xm[58..60].copy_from_slice(&0x0104u16.to_le_bytes());
+        xm[60..64].copy_from_slice(&276u32.to_le_bytes());
+        xm[64..66].copy_from_slice(&1u16.to_le_bytes());
+        xm[68..70].copy_from_slice(&1u16.to_le_bytes());
+        xm[70..72].copy_from_slice(&1u16.to_le_bytes());
+        xm[72..74].copy_from_slice(&1u16.to_le_bytes());
+        xm[74..76].copy_from_slice(&1u16.to_le_bytes());
+        xm[76..78].copy_from_slice(&6u16.to_le_bytes());
+        xm[78..80].copy_from_slice(&125u16.to_le_bytes());
+        xm.push(0); // order 0
+        xm.resize(60 + 276, 0);
+        // Pattern: 9-byte v1.04 header, 64 rows, one packed row-0 cell.
+        xm.extend_from_slice(&9u32.to_le_bytes());
+        xm.push(0);
+        xm.extend_from_slice(&64u16.to_le_bytes());
+        xm.extend_from_slice(&6u16.to_le_bytes());
+        xm.extend_from_slice(&[0x9F, 49, 1, 0x10, 0, 0]);
+        // Instrument header (263 bytes), one 8-bit sample with a loop.
+        let mut ins = vec![0u8; 263];
+        ins[0..4].copy_from_slice(&263u32.to_le_bytes());
+        ins[4..6].copy_from_slice(b"in");
+        ins[27..29].copy_from_slice(&1u16.to_le_bytes());
+        ins[29..33].copy_from_slice(&40u32.to_le_bytes());
+        ins[33] = 1;
+        ins[239..241].copy_from_slice(&256u16.to_le_bytes());
+        xm.extend_from_slice(&ins);
+        let mut smp = vec![0u8; 40];
+        smp[0..4].copy_from_slice(&16u32.to_le_bytes());
+        smp[4..8].copy_from_slice(&4u32.to_le_bytes());
+        smp[8..12].copy_from_slice(&8u32.to_le_bytes());
+        smp[12] = 32;
+        smp[13] = 0;
+        smp[14] = 1;
+        smp[15] = 0;
+        smp[16] = 0;
+        smp[18..22].copy_from_slice(b"samp");
+        xm.extend_from_slice(&smp);
+        xm.extend_from_slice(&[1, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0]);
+        xm
+    }
+
+    #[test]
+    fn parses_xm_header_pattern_and_sample() {
+        let module = parse_module(&build_xm()).unwrap();
+        assert_eq!(module.format, ModuleFormat::Xm);
+        assert_eq!(module.title, "xm");
+        assert_eq!(module.patterns.len(), 1);
+        assert_eq!(module.patterns[0].rows, 64);
+        assert_eq!(module.patterns[0].channels, 1);
+        let cell = module.patterns[0].cell(0, 0).unwrap();
+        assert_eq!(cell.note, Note::Pitch(60));
+        assert_eq!(cell.instrument, 1);
+        assert_eq!(cell.volume_cmd.op, openmodplug_core::volume::SET_VOLUME);
+        assert_eq!(cell.volume_cmd.param, 0);
+        assert_eq!(module.instruments.len(), 1);
+        assert_eq!(module.instruments[0].fadeout, 256);
+        assert_eq!(module.samples.len(), 1);
+        assert_eq!(module.samples[0].data.frame_count(), 16);
+        assert_eq!(module.samples[0].default_volume, 32);
+        assert_eq!(module.samples[0].relative_note, 0);
+        assert_eq!(
+            module.samples[0].loop_info,
+            Some(SampleLoop {
+                start: 4,
+                end: 12,
+                mode: LoopMode::Forward
+            })
+        );
+        match &module.samples[0].data {
+            SampleData::Mono8(raw) => {
+                assert_eq!(raw[0], 1);
+                assert_eq!(raw[1], 2);
+                assert_eq!(raw[2], 4);
+            }
+            _ => panic!("expected Mono8"),
+        }
+    }
+
+    #[test]
+    fn rejects_bad_xm_header() {
+        assert!(matches!(parse_xm(b"short"), Err(FormatError::TooShort)));
+        let mut bad = build_xm();
+        bad[68..70].copy_from_slice(&0u16.to_le_bytes());
+        assert!(matches!(parse_xm(&bad), Err(FormatError::Unsupported)));
     }
 }

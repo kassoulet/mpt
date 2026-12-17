@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+msg_file="$1"
+
+if grep -Eiq '^[[:space:]]*co-authored-by[[:space:]]*:' "$msg_file"; then
+    echo "error: commit messages must not include Co-authored-by trailers." >&2
+    exit 1
+fi

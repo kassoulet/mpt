@@ -25,20 +25,49 @@ while !player.is_finished() {
 
 `xtask` renders each module in `testdata/modules` twice — once with this
 player, once with libopenmpt through a small C helper (`xtask/reference.c`)
-— and compares loudness envelope, duration and stereo balance. Samples are
-not compared directly: libopenmpt's pre-amp and resampler differ by design.
+— and compares loudness envelope, duration, stereo balance and the
+sample-level waveform. The waveform check matches the gain first, searches
+for the best time offset within ±48 frames (±1 ms), and then measures stereo
+correlation and NRMSE against the time-shifted reference.
 
 ```
 cargo run -p xtask --release -- --html target/report/index.html
 ```
 
-CI runs the same comparison on every push to `main` and publishes the table
-to GitHub Pages. A module passes with envelope correlation ≥ 0.90, NRMSE
-≤ 0.50, duration within 0.15 s, level within 2 dB and stereo balance within
-0.25. The level check uses the same channel-count pre-amp as libopenmpt.
+Parity results are recorded against **libopenmpt 0.6.9**. CI pins the exact
+Debian 12 "bookworm" packages `libopenmpt-dev=0.6.9-1` and
+`libopenmpt0=0.6.9-1` in a `debian:bookworm` container for both the tests and
+the published report. `xtask` reads the version reported by the linked
+library, prints it in the console output, and shows both the linked and
+recorded versions in the HTML report. A local install with another version
+prints a warning and reports its actual version, so results are not compared
+silently across libopenmpt releases.
 
-Requires `libopenmpt-dev` and `pkg-config`; without them the parity tests are
-skipped and the rest of the suite still runs.
+CI runs the same comparison on every push to `main` and publishes the table
+to GitHub Pages. A module passes with envelope correlation ≥ 0.90, envelope
+NRMSE ≤ 0.50, waveform correlation ≥ 0.95, waveform NRMSE ≤ 0.35, duration
+within 0.15 s, level within 2 dB and stereo balance within 0.25. The level
+check uses the same channel-count pre-amp as libopenmpt.
+
+Requires `libopenmpt-dev` version 0.6.9 (Debian package `0.6.9-1`) and
+`pkg-config`; without them the parity tests are skipped and the rest of the
+suite still runs.
+
+The deterministic MOD fuzz test (`xtask/tests/fuzz_mod.rs`) checks 24 generated
+files by default. Use `OPENMODPLUG_FUZZ_CASES` and `OPENMODPLUG_FUZZ_SEED` for
+longer runs or to reproduce a failing seed.
+
+## Development
+
+Enable the repository's Git hooks once after cloning:
+
+```
+git config core.hooksPath .githooks
+```
+
+The `pre-commit` hook runs `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings`. The `commit-msg`
+hook rejects commit messages with a `Co-authored-by:` trailer.
 
 ## Scope
 
