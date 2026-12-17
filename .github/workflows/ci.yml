@@ -45,7 +45,8 @@ jobs:
             libopenmpt-dev=${LIBOPENMPT_DEB_VERSION} \
             libopenmpt0=${LIBOPENMPT_DEB_VERSION} \
             pkg-config build-essential
-      - run: cargo test --workspace
+      - name: Run workspace tests
+        run: cargo test --workspace -- --skip renders_match_libopenmpt
 
   report:
     name: parity report
