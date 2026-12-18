@@ -69,9 +69,13 @@ jobs:
             libopenmpt0=${LIBOPENMPT_DEB_VERSION} \
             pkg-config build-essential
       - name: Render parity report
-        # The step may report failures (modules that do not match yet); the
-        # page is published either way.
-        run: cargo run -q -p xtask --release -- --html target/report/index.html || true
+        # Parity failures stay in the report and are published, but rendering,
+        # report writing and validation errors still fail this step.
+        run: cargo run -q -p xtask --release -- --html target/report/index.html --allow-failures
+      - name: Verify report size and audio
+        # Fail before publishing if the folder is oversized or any audio file
+        # is missing or invalid.
+        run: cargo run -q -p xtask --release -- --check-report target/report/index.html
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

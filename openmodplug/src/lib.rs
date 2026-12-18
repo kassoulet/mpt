@@ -20,6 +20,7 @@
 
 extern crate alloc;
 
+mod opl;
 mod player;
 mod voice;
 

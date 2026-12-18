@@ -13,6 +13,8 @@ use std::{
     sync::OnceLock,
 };
 
+pub mod report;
+
 use openmodplug::{InterpolationMode, Player, RenderConfig};
 
 pub const SAMPLE_RATE: f64 = 48_000.0;
@@ -331,6 +333,38 @@ pub fn compare_with_renders(path: &Path, sinc: bool) -> Result<Comparison, Compa
             if stat_ok && (within_reference_spread(&report, &spread) || gross_ok) {
                 return Err(CompareError::NondeterministicReference);
             }
+            // Two random reference draws can accidentally be unusually close.
+            // Sample a few more renders before rejecting a statistical match.
+            if stat_ok {
+                for _ in 0..4 {
+                    let extra = render_reference(path, sinc)?;
+                    let extra_spread = measure(name.clone(), &extra, &reference, true);
+                    if within_reference_spread(&report, &extra_spread) {
+                        return Err(CompareError::NondeterministicReference);
+                    }
+                }
+            }
+            // A random volume/pan swing can make one pair of reference
+            // renders unusually close. If everything except the absolute
+            // level matches, sample a few more reference renders and accept
+            // our level only if it lies within their observed range.
+            let mut without_gain = report.clone();
+            without_gain.gain_db = 0.0;
+            if stat_ok && within_reference_spread(&without_gain, &spread) {
+                let mut low = spread.gain_db.min(0.0);
+                let mut high = spread.gain_db.max(0.0);
+                for _ in 0..4 {
+                    let extra = render_reference(path, sinc)?;
+                    let extra_report = measure(name.clone(), &extra, &reference, true);
+                    low = low.min(extra_report.gain_db);
+                    high = high.max(extra_report.gain_db);
+                }
+                if report.gain_db >= low - Report::MAX_GAIN_DB
+                    && report.gain_db <= high + Report::MAX_GAIN_DB
+                {
+                    return Err(CompareError::NondeterministicReference);
+                }
+            }
         }
     }
     Ok(Comparison {
@@ -383,7 +417,7 @@ fn within_reference_spread(report: &Report, spread: &Report) -> bool {
     const CORR_MARGIN: f32 = 0.15;
     const NRMSE_MARGIN: f32 = 0.20;
     report.duration_ok()
-        && report.gain_db.abs() <= Report::MAX_GAIN_DB
+        && report.gain_db.abs() <= spread.gain_db.abs() + Report::MAX_GAIN_DB
         && report.balance_delta.abs() <= spread.balance_delta.abs() + Report::MAX_BALANCE_DELTA
         && report.envelope_corr + CORR_MARGIN >= spread.envelope_corr
         && report.envelope_nrmse <= spread.envelope_nrmse + NRMSE_MARGIN

@@ -115,7 +115,11 @@ fn convert_effect(command: u8, param: u8, cwtv: u16) -> EffectCommand {
     let letter = command | 0x40;
     let mut effect = EffectCommand::default();
     match letter {
-        b'@' => {}
+        b'@' => {
+            if param != 0 {
+                effect = EffectCommand { op: 0x7F, param };
+            }
+        }
         b'A' => {
             effect = EffectCommand {
                 op: effect::SPEED_TEMPO,
@@ -297,6 +301,7 @@ struct SampleHeader {
     loop_start: u32,
     loop_end: u32,
     default_volume: u8,
+    adlib: [u8; 12],
     pack: u8,
     flags: u8,
     c5_speed: u32,
@@ -315,6 +320,11 @@ impl SampleHeader {
             loop_start: read_u32_le(header, 20),
             loop_end: read_u32_le(header, 24),
             default_volume: header[28].min(64),
+            adlib: {
+                let mut patch = [0u8; 12];
+                patch.copy_from_slice(&header[16..28]);
+                patch
+            },
             pack: header[30],
             flags: header[31],
             c5_speed: read_u32_le(header, 32),
@@ -449,6 +459,7 @@ pub fn parse_s3m(data: &[u8]) -> Result<Module, FormatError> {
     let mut is_st3 = false;
     let mut non_compat_tracker = false;
     let mut saved_with_modplug = false;
+    let mut mpt_version: u32 = 0;
     match tracker {
         TRK_SCREAM_TRACKER => {
             if header.cwtv == TRK_ST3_20
@@ -479,6 +490,7 @@ pub fn parse_s3m(data: &[u8]) -> Result<Module, FormatError> {
             if version >= 0x0129_0000 {
                 version |= header.reserved2 as u32;
             }
+            mpt_version = version;
             saved_with_modplug = version != 0;
         }
         TRK_OPENMPT => {}
@@ -570,6 +582,7 @@ pub fn parse_s3m(data: &[u8]) -> Result<Module, FormatError> {
         }
 
         let mut loop_info = None;
+        let adlib = (sample_header.sample_type == 2).then_some(sample_header.adlib);
         let mut sample_data = SampleData::Mono8(Vec::new());
         if sample_header.sample_type < 2 {
             gus_addresses |= sample_header.gus_address;
@@ -591,6 +604,7 @@ pub fn parse_s3m(data: &[u8]) -> Result<Module, FormatError> {
             default_pan: None,
             c5_speed,
             loop_info,
+            adlib,
             data: sample_data,
             ..Default::default()
         });
@@ -738,6 +752,13 @@ pub fn parse_s3m(data: &[u8]) -> Result<Module, FormatError> {
             s3m_fast_volume_slides: header.cwtv == 0x1300 || header.flags & 0x40 != 0,
             s3m_no_muted_channels: !non_compat_tracker,
             it_periods_are_hertz: tracker == TRK_IMPULSE_TRACKER,
+            s3m_amiga_limits: header.flags & 0x10 != 0,
+            s3m_porta_sample_change: !non_compat_tracker
+                && (mpt_version == 0 || mpt_version >= 0x0122_0000),
+            s3m_porta_after_arpeggio: !non_compat_tracker
+                && (mpt_version == 0 || mpt_version >= 0x0127_0000),
+            s3m_upper_period_limit: !non_compat_tracker
+                && (mpt_version == 0 || mpt_version >= 0x0130_0045),
             ..Default::default()
         },
         initial_speed: initial_speed as u16,

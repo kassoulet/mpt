@@ -25,6 +25,7 @@ pub(crate) struct SampleFrames {
     pub sustain_loop_mode: Option<LoopMode>,
     /// IT ping-pong loops bounce one frame before the loop end.
     pub pingpong_diff: u32,
+    pub imprecise_pingpong: bool,
     pub volume: f32,
     pub pan: Option<u8>,
 }
@@ -110,6 +111,7 @@ impl SampleFrames {
             sustain_loop_end,
             sustain_loop_mode,
             pingpong_diff: 0,
+            imprecise_pingpong: false,
             volume: sample.global_volume.min(64) as f32 / 64.0,
             pan: sample.default_pan,
         }
@@ -139,6 +141,7 @@ pub(crate) struct Voice {
     pub normal_loop_mode: Option<LoopMode>,
     pub sample_len: u32,
     pub pingpong_diff: u32,
+    pub imprecise_pingpong: bool,
     /// Mirrors OpenMPT's CHN_WRAPPED_LOOP interpolation flag. It is set
     /// after a forward loop wrap and stays set until the position leaves the
     /// first interpolation-lookahead samples of the loop.
@@ -190,6 +193,7 @@ impl Voice {
             normal_loop_mode: None,
             sample_len: 0,
             pingpong_diff: 0,
+            imprecise_pingpong: false,
             wrapped_loop: false,
             gain: 1.0,
             reverse: false,
@@ -216,6 +220,7 @@ impl Voice {
         self.sustain_loop_mode = meta.sustain_loop_mode;
         self.one_shot_loop_end = meta.one_shot_loop_end;
         self.pingpong_diff = meta.pingpong_diff;
+        self.imprecise_pingpong = meta.imprecise_pingpong;
         self.apply_active_loop();
     }
 
@@ -373,18 +378,31 @@ impl Voice {
             Some(LoopMode::PingPong) if self.loop_end > self.loop_start + 1 => {
                 let start = self.loop_start as f64;
                 let end = self.loop_end as f64;
-                let len = end - start;
+                let diff = self.pingpong_diff as f64;
+                let len = (end - start - diff).max(1.0);
                 if delta >= 0.0 {
-                    let diff = self.pingpong_diff as f64;
-                    let bounce = end - diff;
-                    let bounce_len = (end - start - diff).max(1.0);
                     if self.pos >= end {
-                        let overshoot = self.pos - end;
-                        self.pos = if overshoot < bounce_len {
-                            bounce - overshoot
+                        if self.imprecise_pingpong {
+                            let fract = self.pos - libm::floor(self.pos);
+                            let (inv_int, inv_frac) = if fract == 0.0 {
+                                (1.0, 0.0)
+                            } else {
+                                (0.0, 1.0 - fract)
+                            };
+                            let mut np = end - (libm::floor(self.pos) - end) - inv_int + inv_frac;
+                            let frac = np - libm::floor(np);
+                            if libm::floor(np) <= start || libm::floor(np) >= end {
+                                np = end - (diff + 1.0).min(end) + frac;
+                            }
+                            self.pos = np;
                         } else {
-                            start
-                        };
+                            let overshoot = self.pos - end;
+                            self.pos = if overshoot < len {
+                                (end - diff) - overshoot
+                            } else {
+                                start
+                            };
+                        }
                         self.reverse = true;
                         return VoiceEvent::LoopEnd;
                     }
@@ -396,6 +414,9 @@ impl Voice {
                         start
                     };
                     self.reverse = false;
+                    if self.pos >= end {
+                        self.pos = end - 1.0;
+                    }
                     return VoiceEvent::LoopEnd;
                 }
             }
@@ -450,9 +471,18 @@ impl SampleSource for Reader<'_> {
             Some(LoopMode::Forward) if self.end > self.start && !self.zero_end => {
                 let start = self.start as i64;
                 let len = self.end as i64 - start;
-                // The loop wraps in both directions so interpolation taps
-                // before the loop start read the loop tail.
-                start + (index - start).rem_euclid(len)
+                if index < start {
+                    if !self.wrapped_loop {
+                        // The first pass plays the sample data before the loop.
+                        index
+                    } else {
+                        // After wrapping, interpolation taps before the loop
+                        // start read the loop tail.
+                        start + (index - start).rem_euclid(len)
+                    }
+                } else {
+                    start + (index - start).rem_euclid(len)
+                }
             }
             Some(LoopMode::PingPong) if self.end > self.start + 1 => {
                 let start = self.start as i64;
@@ -465,7 +495,7 @@ impl SampleSource for Reader<'_> {
                     if k < l {
                         start + k
                     } else {
-                        start + (period - k).min(l - 1)
+                        start + (period - 1 - k)
                     }
                 }
             }
@@ -533,6 +563,7 @@ mod tests {
             sustain_loop_end,
             sustain_loop_mode,
             pingpong_diff: 0,
+            imprecise_pingpong: false,
             volume: 1.0,
             pan: None,
         }
@@ -609,7 +640,7 @@ mod tests {
         };
         assert_eq!(
             read(&reader, 8),
-            vec![0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 2.0, 1.0]
+            vec![0.0, 1.0, 2.0, 3.0, 3.0, 2.0, 1.0, 0.0]
         );
     }
 }

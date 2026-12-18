@@ -88,12 +88,35 @@ pub struct PlaybackQuirks {
     pub xm_ft2_reload_settings: bool,
     /// kFT2FinetunePrecision: truncate the lower three finetune bits.
     pub xm_finetune_precision: bool,
+    /// kFT2Periods: FT2's period conversion/rounding behavior.
+    pub xm_ft2_periods: bool,
+    /// kImprecisePingPongLoops: old ping-pong wraparound overshoot.
+    pub imprecise_pingpong_loops: bool,
+    /// kFT2NoteOffFlags: note-off sets/resets fade and key-off flags.
+    pub xm_ft2_noteoff_flags: bool,
+    /// Old ModPlug XM exports apply volume-column and effect-column tone
+    /// portamento additively; compatible-mode files double Mx and ignore 3xx.
+    pub xm_toneporta_additive: bool,
+    /// kITFT2DontResetNoteOffOnPorta: portamento without instrument keeps
+    /// key-off and fade-out flags in XM files.
+    pub xm_ft2_dont_reset_noteoff_porta: bool,
     pub s3m_shared_effect_memory: bool,
     pub s3m_fast_volume_slides: bool,
     /// kST3NoMutedChannels: muted S3M channels skip all cell and effect work.
     pub s3m_no_muted_channels: bool,
+    /// SONG_AMIGALIMITS: clamp S3M output/channel periods to 113..856.
+    pub s3m_amiga_limits: bool,
+    /// kST3PortaSampleChange: portamento with a new sample keeps the old
+    /// sample playing but takes the new sample's volume and C-5 speed.
+    pub s3m_porta_sample_change: bool,
+    /// KST3PortaAfterArpeggio: portamento resets to the last arpeggio note.
+    pub s3m_porta_after_arpeggio: bool,
+    /// kApplyUpperPeriodLimit: clamp S3M channel period to 32767.
+    pub s3m_upper_period_limit: bool,
     pub it_old_effects: bool,
     pub it_compatible_gxx: bool,
+    /// kITPingPongMode: IT ping-pong loops repeat one less sample point.
+    pub it_pingpong_mode: bool,
     /// kPeriodsAreHertz: IT files play in frequency-domain rather than
     /// period-domain. Old IT files (and old OpenMPT/Schism exports) use
     /// periods even with linear slides enabled.
@@ -336,6 +359,8 @@ pub struct Sample {
     pub loop_info: Option<SampleLoop>,
     pub sustain_loop: Option<SampleLoop>,
     pub auto_vibrato: AutoVibrato,
+    /// S3M Adlib/OPL instrument patch (12 bytes from the sample header).
+    pub adlib: Option<[u8; 12]>,
     pub data: SampleData,
 }
 
@@ -353,6 +378,7 @@ impl Default for Sample {
             loop_info: None,
             sustain_loop: None,
             auto_vibrato: AutoVibrato::default(),
+            adlib: None,
             data: SampleData::Mono8(Vec::new()),
         }
     }

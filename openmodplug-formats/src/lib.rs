@@ -1030,6 +1030,7 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
         mix_original = true;
         mix_ft2 = false;
     }
+    let xm_toneporta_additive = mix_original;
     let mut mix_compatible = (ft2_invalidated_empty || ft2_invalidated_type)
         && tracker_version == 0
         && !made_openmpt
@@ -1097,12 +1098,63 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
             ft2_pattern_loop_bug = bit(68);
         }
     }
+    let saved_version = if has_stpm {
+        stpm_version.unwrap_or(tracker_version)
+    } else {
+        tracker_version
+    };
+    let mut xm_ft2_periods = true;
+    let mut xm_ft2_noteoff_flags = true;
+    let mut xm_ft2_dont_reset_noteoff_porta = true;
+    if mix_original {
+        xm_ft2_noteoff_flags = false;
+        xm_ft2_dont_reset_noteoff_porta = false;
+    } else if has_stpm {
+        xm_ft2_noteoff_flags = false;
+        xm_ft2_dont_reset_noteoff_porta = false;
+        if let Some(msf) = stpm_msf {
+            let bit = |idx: usize| -> bool {
+                msf.get(idx / 8)
+                    .map(|b| (b >> (idx % 8)) & 1 != 0)
+                    .unwrap_or(false)
+            };
+            // kITFT2DontResetNoteOffOnPorta = 40, kFT2NoteOffFlags = 86.
+            xm_ft2_dont_reset_noteoff_porta = bit(40);
+            xm_ft2_noteoff_flags = bit(86);
+        }
+    } else if saved_version != 0 {
+        xm_ft2_periods = saved_version >= 0x0122_0301;
+        xm_ft2_noteoff_flags = saved_version >= 0x0127_0027;
+        xm_ft2_dont_reset_noteoff_porta = saved_version >= 0x0129_0034;
+    }
     if made_ft2_generic {
         // Load_xm reapplies the FT2 mix level and FT2 ramping after any
         // ModPlug version reset. The other compatibility flags stay reset.
         mix_ft2 = true;
         mix_original = false;
         xm_ft2_ramping = version >= 0x0104;
+    }
+    // UpgradePatternData: old OpenMPT XM files with volume-column vibrato
+    // plus effect-column vibrato need the legacy command rewrite.
+    if saved_version != 0 && saved_version < 0x0127_0037 && saved_version != 0x0127_0000 {
+        for pattern in &mut patterns {
+            for cell in &mut pattern.cells {
+                if cell.volume_cmd.op == openmodplug_core::volume::VIBRATO_DEPTH {
+                    let vol = cell.volume_cmd.param & 0x0F;
+                    if cell.effect.op == 0x06 && cell.volume_cmd.param > 0 {
+                        cell.effect.op = 0x0A;
+                    } else if matches!(cell.effect.op, 0x04 | 0x16)
+                        && (cell.effect.param & 0x0F) == 0
+                    {
+                        cell.effect.op = 0x04;
+                        cell.effect.param |= vol;
+                        cell.volume_cmd = VolumeCommand::default();
+                    } else if matches!(cell.effect.op, 0x04 | 0x06 | 0x16) {
+                        cell.volume_cmd = VolumeCommand::default();
+                    }
+                }
+            }
+        }
     }
 
     let has_midi_config = data[pos.min(data.len())..].windows(4).any(|w| w == b"MIDI");
@@ -1119,6 +1171,15 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
             xm_ft2_ramping,
             xm_ft2_reload_settings,
             xm_finetune_precision,
+            xm_ft2_periods,
+            imprecise_pingpong_loops: saved_version != 0
+                && saved_version < 0x0130_0054
+                && samples
+                    .iter()
+                    .any(|s| s.loop_info.is_some_and(|l| l.mode == LoopMode::PingPong)),
+            xm_ft2_noteoff_flags,
+            xm_toneporta_additive,
+            xm_ft2_dont_reset_noteoff_porta,
             ..Default::default()
         },
         initial_speed: if speed_header == 0 { 6 } else { speed_header },

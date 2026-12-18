@@ -246,6 +246,7 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
     let mut tempo_after_ext = initial_tempo;
     let mut global_after_ext = global_volume;
     let mut mix_after_ext = mix_volume;
+    let mut it_pingpong_mode = !it_modplug_old;
     if let Some(rel) = data[search_start..].windows(4).position(|w| w == b"STPM") {
         parse_stpm(
             data,
@@ -256,6 +257,7 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
             &mut mix_after_ext,
             &mut extra_channels,
             &mut it_periods_are_hertz,
+            &mut it_pingpong_mode,
             is_mptm,
         );
     }
@@ -365,6 +367,7 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
             it_compatible_gxx,
             it_periods_are_hertz,
             it_modplug_old,
+            it_pingpong_mode,
             it_extended_filter_range: flags & 0x1000 != 0 && !it_modplug_old,
             ..Default::default()
         },
@@ -732,6 +735,7 @@ fn parse_sample(data: &[u8], h: &[u8], cwtv: u16) -> (Sample, usize) {
         loop_info,
         sustain_loop,
         auto_vibrato,
+        adlib: None,
         data: sample_data,
     };
     (sample, end)
@@ -1028,7 +1032,7 @@ fn decode_it_compressed(
             let mut width = def_width;
             let mut remaining = (length - writer.written).min(block_samples);
             while remaining > 0 {
-                if width > def_width {
+                if !(1..=def_width).contains(&width) {
                     break;
                 }
                 let Some(v) = bits.read_bits(width) else {
@@ -1060,7 +1064,7 @@ fn decode_it_compressed(
                 } else {
                     writer.write(
                         (v & !(top_bit as u32)) as i32,
-                        0,
+                        top_bit >> 1,
                         is215,
                         &mut mem1,
                         &mut mem2,
@@ -1682,8 +1686,12 @@ fn parse_stpm(
     mix_volume: &mut u8,
     extra_channels: &mut [(u8, u8)],
     periods_are_hertz: &mut bool,
+    pingpong_mode: &mut bool,
     is_mptm: bool,
 ) {
+    // LoadExtendedSongProperties resets playback flags before restoring
+    // them from the .FSM chunk.
+    *pingpong_mode = false;
     let mut pos = start;
     while pos + 6 <= data.len() {
         let code = &data[pos..pos + 4];
@@ -1729,9 +1737,16 @@ fn parse_stpm(
                     extra_channels[i] = (pan, vol);
                 }
             }
-            b".FSM" if is_mptm => {
+            b".FSM" => {
                 if let Some(&flags) = field.first() {
-                    *periods_are_hertz = flags & 0x80 != 0;
+                    if is_mptm {
+                        *periods_are_hertz = flags & 0x80 != 0;
+                    }
+                    // kITPingPongMode = 33.
+                    *pingpong_mode = field
+                        .get(33 / 8)
+                        .map(|b| (b >> (33 % 8)) & 1 != 0)
+                        .unwrap_or(false);
                 }
             }
             _ => {}

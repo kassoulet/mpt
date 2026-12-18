@@ -6,16 +6,20 @@ use std::{
 };
 
 use opus_pure::{Application, OggOpusWriter, OpusEncoder, OpusHead, MAX_PACKET_BYTES};
+use xtask::report::check_report as verify_report;
 use xtask::Report;
 
 fn main() -> ExitCode {
     let mut sinc = false;
+    let mut allow_failures = false;
     let mut html: Option<PathBuf> = None;
+    let mut check_report: Option<PathBuf> = None;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--sinc" => sinc = true,
+            "--allow-failures" => allow_failures = true,
             "--html" => match args.next() {
                 Some(path) => html = Some(PathBuf::from(path)),
                 None => {
@@ -23,14 +27,41 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--check-report" => match args.next() {
+                Some(path) => check_report = Some(PathBuf::from(path)),
+                None => {
+                    eprintln!("--check-report needs a path");
+                    return ExitCode::from(2);
+                }
+            },
             "-h" | "--help" => {
-                println!("usage: xtask [--sinc] [--html report.html] [module ...]");
+                println!(
+                    "usage: xtask [--sinc] [--allow-failures] [--html report.html] [--check-report report.html] [module ...]"
+                );
                 println!();
                 println!("Without paths, compares every module in testdata/modules, tests/fixtures/reference and tests/fixtures/openmpt-failing.");
+                println!("--check-report validates report size and audio files without rendering.");
+                println!("--allow-failures keeps exit status 0 when parity modules fail; real errors still fail.");
                 return ExitCode::SUCCESS;
             }
             _ => paths.push(PathBuf::from(arg)),
         }
+    }
+    if let Some(path) = check_report {
+        if html.is_some() || !paths.is_empty() {
+            eprintln!("--check-report cannot be combined with --html or module paths");
+            return ExitCode::from(2);
+        }
+        return match verify_report(&path) {
+            Ok(check) => {
+                println!("report check passed: {}", check.summary());
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("report check failed for {}:\n{err}", path.display());
+                ExitCode::FAILURE
+            }
+        };
     }
     if paths.is_empty() {
         paths = xtask::default_corpus();
@@ -136,8 +167,15 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+        match verify_report(&path) {
+            Ok(check) => println!("report check passed: {}", check.summary()),
+            Err(err) => {
+                eprintln!("report check failed for {}:\n{err}", path.display());
+                return ExitCode::FAILURE;
+            }
+        }
     }
-    if failures > 0 {
+    if failures > 0 && !allow_failures {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

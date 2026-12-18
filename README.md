@@ -46,7 +46,16 @@ cargo run -p xtask --release -- --html target/report/index.html
 The HTML report writes both renders of each module as Ogg Opus files in an
 `audio/` folder beside the page for playback and download. Trailing silence is
 trimmed from each render before Opus encoding, so the full report stays below
-the GitHub Pages 1 GB site limit.
+the GitHub Pages 1 GB site limit. After writing the page, `xtask` checks that
+the report folder is within the limit and that every linked or cached Opus file
+is present and valid. Run the same check without rendering with:
+
+```
+cargo run -p xtask --release -- --check-report target/report/index.html
+```
+
+CI runs this check after building the full report and before uploading it to
+GitHub Pages.
 
 Parity results are recorded against **libopenmpt 0.6.9**. CI pins the exact
 Debian 12 "bookworm" packages `libopenmpt-dev=0.6.9-1` and
