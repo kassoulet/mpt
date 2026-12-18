@@ -238,11 +238,13 @@ fn stereo_it_keeps_stereo_samples_and_panning_envelope() {
 fn it_old_modplug_and_background_voice_fixtures_cover_playback_paths() {
     let old_modplug = load("it_old_modplug_playback.it");
     assert!(old_modplug.quirks.it_modplug_old);
+    assert!(old_modplug.quirks.it_original_mix);
     let old_out = render(old_modplug.clone());
     let old_rms = rms(&old_out, 0, old_out.len() / 2);
     assert!(old_rms > 0.02);
     let mut normal = old_modplug;
     normal.quirks.it_modplug_old = false;
+    normal.quirks.it_original_mix = false;
     let normal_out = render(normal);
     let normal_rms = rms(&normal_out, 0, normal_out.len() / 2);
     assert!(
