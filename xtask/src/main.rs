@@ -1,8 +1,10 @@
 use std::{
+    collections::BTreeSet,
     env, fs,
     io::BufWriter,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::OnceLock,
 };
 
 use opus_pure::{Application, OggOpusWriter, OpusEncoder, OpusHead, MAX_PACKET_BYTES};
@@ -101,7 +103,7 @@ fn main() -> ExitCode {
     };
 
     let mut failures = 0;
-    let mut reports: Vec<Report> = Vec::new();
+    let mut reports: Vec<(Report, &'static str)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     println!(
         "{:<28} {:>8} {:>8} {:>6} {:>6} {:>7} {:>7} {:>6} {:>6} {:>4}  verdict",
@@ -142,7 +144,7 @@ fn main() -> ExitCode {
                     report.waveform_lag,
                     if report.passed() { "ok" } else { "FAIL" }
                 );
-                reports.push(report);
+                reports.push((report, source_section(path)));
             }
             Err(err) => {
                 println!("{:<28} {err}", name);
@@ -192,6 +194,67 @@ fn report_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
+}
+
+const REPORT_SECTIONS: [&str; 7] = [
+    "demo-songs",
+    "mod-player-tests",
+    "it-player-tests",
+    "xm-player-tests",
+    "s3m-player-tests",
+    "mptm-player-tests",
+    "other-modules",
+];
+
+fn reference_test_paths() -> &'static BTreeSet<String> {
+    static PATHS: OnceLock<BTreeSet<String>> = OnceLock::new();
+    PATHS.get_or_init(|| {
+        let manifest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/reference/MANIFEST.md");
+        let Ok(text) = fs::read_to_string(manifest) else {
+            return BTreeSet::new();
+        };
+        text.lines()
+            .filter_map(|line| {
+                let mut columns = line.split('|').map(str::trim);
+                columns.next()?;
+                let path = columns.next()?.trim_matches('`');
+                columns.next()?;
+                columns.next()?;
+                let artist = columns.next()?;
+                (artist == "OpenMPT test suite").then(|| path.to_owned())
+            })
+            .collect()
+    })
+}
+
+fn extension_section(path: &str) -> &'static str {
+    let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+    if extension.eq_ignore_ascii_case("mod") {
+        "mod-player-tests"
+    } else if extension.eq_ignore_ascii_case("it") {
+        "it-player-tests"
+    } else if extension.eq_ignore_ascii_case("xm") {
+        "xm-player-tests"
+    } else if extension.eq_ignore_ascii_case("s3m") {
+        "s3m-player-tests"
+    } else if extension.eq_ignore_ascii_case("mptm") {
+        "mptm-player-tests"
+    } else {
+        "other-modules"
+    }
+}
+
+fn source_section(path: &Path) -> &'static str {
+    let path = path.to_string_lossy().replace('\\', "/");
+    const REFERENCE: &str = "tests/fixtures/reference/";
+    if let Some(index) = path.find(REFERENCE) {
+        let relative = &path[index + REFERENCE.len()..];
+        if !reference_test_paths().contains(relative) {
+            return "demo-songs";
+        }
+    }
+    extension_section(&path)
 }
 
 fn audio_filename(name: &str, side: &str) -> String {
@@ -285,41 +348,71 @@ fn opus_io(err: opus_pure::Error) -> std::io::Error {
 fn render_html(
     sinc: bool,
     reference_version: &str,
-    reports: &[Report],
+    reports: &[(Report, &'static str)],
     skipped: &[String],
 ) -> String {
-    let passed = reports.iter().filter(|r| r.passed()).count();
-    let mut rows = String::new();
-    for report in reports {
-        let verdict = if report.passed() { "ok" } else { "fail" };
-        let ours = format!("audio/{}", audio_filename(&report.name, "ours"));
-        let reference = format!("audio/{}", audio_filename(&report.name, "libopenmpt"));
-        let renders = format!(
-            "<div class=\"render\"><span class=\"label\">ours</span>\
-             <audio controls preload=\"none\"><source src=\"{ours}\" type=\"audio/ogg; codecs=opus\"></audio>\
-             <a href=\"{ours}\" download>download</a></div>\
-             <div class=\"render\"><span class=\"label\">libopenmpt</span>\
-             <audio controls preload=\"none\"><source src=\"{reference}\" type=\"audio/ogg; codecs=opus\"></audio>\
-             <a href=\"{reference}\" download>download</a></div>"
-        );
-        rows.push_str(&format!(
-            "<tr class=\"{verdict}\"><td>{}</td><td>{:.3}</td><td>{:.3}</td>\
-             <td>{:.3}</td><td>{:.3}</td><td>{:.2}</td><td>{:.3}</td>\
-             <td>{:.3}</td><td>{:.3}</td><td>{:+}</td><td>{}</td></tr>\n\
-             <tr class=\"audio\"><td colspan=\"11\">{}</td></tr>\n",
-            escape(&report.name),
-            report.duration_seconds(),
-            report.reference_seconds(),
-            report.envelope_corr,
-            report.envelope_nrmse,
-            report.gain_db,
-            report.balance_delta,
-            report.waveform_corr,
-            report.waveform_nrmse,
-            report.waveform_lag,
-            if report.passed() { "ok" } else { "FAIL" },
-            renders,
+    let passed = reports.iter().filter(|(r, _)| r.passed()).count();
+    let mut sections = String::new();
+    for group in REPORT_SECTIONS {
+        let total = reports
+            .iter()
+            .filter(|(_, section)| *section == group)
+            .count();
+        if total == 0 {
+            continue;
+        }
+        let group_passed = reports
+            .iter()
+            .filter(|(report, section)| *section == group && report.passed())
+            .count();
+        sections.push_str(&format!(
+            "<details class=\"song-group\" id=\"{group}\" open>\n\
+             <summary><h2>{group} <span class=\"group-count\">{total} songs · {group_passed} ok</span></h2></summary>\n",
         ));
+        for (report, section) in reports {
+            if *section != group {
+                continue;
+            }
+            let verdict = if report.passed() { "ok" } else { "fail" };
+            let ours = format!("audio/{}", audio_filename(&report.name, "ours"));
+            let reference = format!("audio/{}", audio_filename(&report.name, "libopenmpt"));
+            sections.push_str(&format!(
+                "<section class=\"song {verdict}\">\n\
+                 <div class=\"song-head\"><h3>{}</h3><span class=\"verdict\">{}</span></div>\n\
+                 <div class=\"metrics\">\
+                 <span><em>ours</em> {:.3} s</span>\
+                 <span><em>ref</em> {:.3} s</span>\
+                 <span><em>envelope corr</em> {:.3}</span>\
+                 <span><em>nrmse</em> {:.3}</span>\
+                 <span><em>gain</em> {:.2} dB</span>\
+                 <span><em>balance Δ</em> {:.3}</span>\
+                 <span><em>wave corr</em> {:.3}</span>\
+                 <span><em>wave nrmse</em> {:.3}</span>\
+                 <span><em>lag</em> {:+}</span>\
+                 </div>\n\
+                 <div class=\"renders\">\
+                 <div class=\"render\"><span class=\"label\">ours</span>\
+                 <audio controls preload=\"none\"><source src=\"{ours}\" type=\"audio/ogg; codecs=opus\"></audio>\
+                 <a href=\"{ours}\" download>download</a></div>\
+                 <div class=\"render\"><span class=\"label\">libopenmpt</span>\
+                 <audio controls preload=\"none\"><source src=\"{reference}\" type=\"audio/ogg; codecs=opus\"></audio>\
+                 <a href=\"{reference}\" download>download</a></div>\
+                 </div>\n\
+                 </section>\n",
+                escape(&report.name),
+                if report.passed() { "ok" } else { "FAIL" },
+                report.duration_seconds(),
+                report.reference_seconds(),
+                report.envelope_corr,
+                report.envelope_nrmse,
+                report.gain_db,
+                report.balance_delta,
+                report.waveform_corr,
+                report.waveform_nrmse,
+                report.waveform_lag,
+            ));
+        }
+        sections.push_str("</details>\n");
     }
     let mut skipped_rows = String::new();
     for note in skipped {
@@ -334,17 +427,24 @@ fn render_html(
 body {{ font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 62rem; padding: 0 1rem; color: #1b1f23; }}
 h1 {{ font-size: 1.5rem; margin-bottom: .25rem; }}
 p.lead {{ margin-top: 0; color: #57606a; }}
-table {{ border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }}
-th, td {{ padding: .3rem .5rem; border-bottom: 1px solid #d0d7de; text-align: right; }}
-th:first-child, td:first-child {{ text-align: left; }}
-tr.audio td {{ text-align: left; }}
-tr.audio .render {{ display: inline-flex; align-items: center; gap: .4rem; margin: .15rem 1.5rem .15rem 0; vertical-align: middle; }}
-tr.audio .label {{ color: #57606a; font-size: .85rem; }}
-tr.audio audio {{ width: 13rem; height: 2rem; }}
-tr.audio a {{ font-size: .85rem; }}
-tr.fail td, tr.fail + tr.audio td {{ background: #fff5f5; }}
-tr.fail td:last-child {{ color: #cf222e; font-weight: 600; }}
-tr.ok td:last-child {{ color: #1a7f37; }}
+.song-group {{ margin: 2rem 0; }}
+.song-group > summary {{ cursor: pointer; border-bottom: 2px solid #d0d7de; padding-bottom: .35rem; }}
+.song-group[open] > summary {{ margin-bottom: .8rem; }}
+.song-group > summary h2 {{ display: inline; font-size: 1.25rem; margin: 0; }}
+.group-count {{ color: #57606a; font-size: .85rem; font-weight: 400; margin-left: .5rem; }}
+.song {{ border: 1px solid #d0d7de; border-radius: 6px; padding: .65rem 1rem; margin: .8rem 0; }}
+.song.fail {{ border-color: #cf222e; background: #fff5f5; }}
+.song-head {{ display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }}
+.song-head h3 {{ font-size: 1.05rem; margin: 0; }}
+.verdict {{ font-weight: 600; color: #1a7f37; }}
+.song.fail .verdict {{ color: #cf222e; }}
+.metrics {{ display: flex; flex-wrap: wrap; gap: .15rem 1.1rem; margin: .35rem 0 .45rem; font-variant-numeric: tabular-nums; font-size: .9rem; }}
+.metrics em {{ color: #57606a; font-style: normal; }}
+.renders {{ display: flex; flex-wrap: wrap; gap: .15rem 1.5rem; }}
+.render {{ display: inline-flex; align-items: center; gap: .4rem; margin: .15rem 0; }}
+.label {{ color: #57606a; font-size: .85rem; }}
+audio {{ width: 13rem; height: 2rem; }}
+.render a {{ font-size: .85rem; }}
 .summary {{ font-size: 1.1rem; margin: 1rem 0; }}
 .summary b {{ font-size: 1.4rem; }}
 footer {{ margin-top: 2rem; color: #57606a; font-size: .9rem; }}
@@ -359,13 +459,7 @@ download. Current Chrome, Firefox, Edge, and Safari 18.4 or newer can play
 Opus in the page; use the download links in older browsers.</p>
 <p class="summary"><b>{passed}/{total}</b> modules match libopenmpt
 ({failed} failed, {skipped} skipped) · kernel: <code>{kernel}</code></p>
-<table>
-<thead><tr><th>module</th><th>ours (s)</th><th>ref (s)</th><th>envelope corr</th>
-<th>nrmse</th><th>gain (dB)</th><th>balance Δ</th><th>wave corr</th>
-<th>wave nrmse</th><th>lag</th><th>verdict</th></tr></thead>
-<tbody>
-{rows}</tbody>
-</table>
+{sections}
 <h2>Skipped</h2>
 <ul>
 {skipped_rows}</ul>
