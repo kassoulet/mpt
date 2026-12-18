@@ -27,15 +27,8 @@ const TRK_GRAOUMF_TRACKER: u16 = 0x5447;
 // S3M/IT extension effects that do not map onto the MOD/XM opcodes in
 // `openmodplug_core::effect`. They are kept here with explicit values until
 // they are promoted to shared canonical opcodes.
-const FX_GLOBAL_VOLUME: u8 = 0x10;
-const FX_GLOBAL_VOLUME_SLIDE: u8 = 0x11;
-const FX_CHANNEL_VOLUME: u8 = 0x12;
-const FX_CHANNEL_VOLUME_SLIDE: u8 = 0x13;
-const FX_PANBRELLO: u8 = 0x14;
-const FX_TREMOR: u8 = 0x15;
 const FX_FINE_VIBRATO: u8 = 0x16;
 const FX_PANNING_SLIDE: u8 = 0x17;
-const FX_RETRIG: u8 = 0x18;
 const FX_MIDI: u8 = 0x19;
 
 const MAX_SAMPLE_LENGTH: usize = 0x1000_0000;
@@ -173,13 +166,17 @@ fn convert_effect(command: u8, param: u8, cwtv: u16) -> EffectCommand {
         }
         b'I' => {
             effect = EffectCommand {
-                op: FX_TREMOR,
+                op: effect::TREMOR,
                 param,
             }
         }
         b'J' => {
             effect = EffectCommand {
-                op: effect::ARPEGGIO,
+                op: if param == 0 {
+                    effect::IT_ARPEGGIO_MEM
+                } else {
+                    effect::ARPEGGIO
+                },
                 param,
             }
         }
@@ -197,13 +194,13 @@ fn convert_effect(command: u8, param: u8, cwtv: u16) -> EffectCommand {
         }
         b'M' => {
             effect = EffectCommand {
-                op: FX_CHANNEL_VOLUME,
+                op: effect::CHANNEL_VOLUME,
                 param,
             }
         }
         b'N' => {
             effect = EffectCommand {
-                op: FX_CHANNEL_VOLUME_SLIDE,
+                op: effect::CHANNEL_VOL_SLIDE,
                 param,
             }
         }
@@ -223,7 +220,7 @@ fn convert_effect(command: u8, param: u8, cwtv: u16) -> EffectCommand {
         }
         b'Q' => {
             effect = EffectCommand {
-                op: FX_RETRIG,
+                op: effect::RETRIG,
                 param,
             }
         }
@@ -257,13 +254,13 @@ fn convert_effect(command: u8, param: u8, cwtv: u16) -> EffectCommand {
         }
         b'V' => {
             effect = EffectCommand {
-                op: FX_GLOBAL_VOLUME,
+                op: effect::GLOBAL_VOLUME,
                 param,
             }
         }
         b'W' => {
             effect = EffectCommand {
-                op: FX_GLOBAL_VOLUME_SLIDE,
+                op: effect::GLOBAL_VOL_SLIDE,
                 param,
             }
         }
@@ -282,7 +279,7 @@ fn convert_effect(command: u8, param: u8, cwtv: u16) -> EffectCommand {
         }
         b'Y' => {
             effect = EffectCommand {
-                op: FX_PANBRELLO,
+                op: effect::PANBRELLO,
                 param,
             }
         }

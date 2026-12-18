@@ -169,7 +169,7 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
     }
     let initial_speed = if speed == 0 { 6 } else { speed as u16 };
     let initial_tempo = tempo.max(31) as u16;
-    let global_volume = (((globalvol as u16) << 1).min(128)) as u8;
+    let global_volume = globalvol.min(128);
     let mix_volume = mv.min(128);
     let panning_separation = sep.min(128);
 
@@ -183,9 +183,9 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
             if pos > 0 && pos + 554 <= data.len() {
                 let bytes = &data[pos..];
                 if cmwt < 0x0200 {
-                    instrument = parse_old_instrument(bytes, smpnum);
+                    instrument = parse_old_instrument(bytes);
                 } else {
-                    instrument = parse_new_instrument(bytes, data, pos, smpnum);
+                    instrument = parse_new_instrument(bytes, data, pos);
                 }
             }
             instruments.push(instrument);
@@ -437,7 +437,7 @@ fn read_midi_macro(data: &[u8], pos: usize, out: &mut Vec<u8>) {
     }
 }
 
-fn parse_old_instrument(bytes: &[u8], sample_count: usize) -> Instrument {
+fn parse_old_instrument(bytes: &[u8]) -> Instrument {
     if bytes.len() < 554 || &bytes[0..4] != b"IMPI" {
         return Instrument::default();
     }
@@ -495,11 +495,11 @@ fn parse_old_instrument(bytes: &[u8], sample_count: usize) -> Instrument {
         sustain_range,
         ..Default::default()
     };
-    fill_sample_map(&mut ins, &bytes[64..304], None, sample_count);
+    fill_sample_map(&mut ins, &bytes[64..304], None);
     ins
 }
 
-fn parse_new_instrument(bytes: &[u8], data: &[u8], pos: usize, sample_count: usize) -> Instrument {
+fn parse_new_instrument(bytes: &[u8], data: &[u8], pos: usize) -> Instrument {
     if bytes.len() < 554 || &bytes[0..4] != b"IMPI" {
         return Instrument::default();
     }
@@ -520,6 +520,7 @@ fn parse_new_instrument(bytes: &[u8], data: &[u8], pos: usize, sample_count: usi
         global_volume: ((gbv / 2) * 2).min(128),
         default_pan,
         pan_swing: base[27].min(64),
+        volume_swing: base[26].min(100),
         nna: map_nna(base[17]),
         dct: map_dct(base[18]),
         dca: map_dca(base[19]),
@@ -536,7 +537,7 @@ fn parse_new_instrument(bytes: &[u8], data: &[u8], pos: usize, sample_count: usi
     } else {
         None
     };
-    fill_sample_map(&mut ins, &base[64..304], high, sample_count);
+    fill_sample_map(&mut ins, &base[64..304], high);
 
     ins.volume_envelope = parse_envelope(&base[304..386], 0, false);
     ins.panning_envelope = parse_envelope(&base[386..468], 32, false);
@@ -597,12 +598,7 @@ fn parse_envelope(raw: &[u8], offset: i16, pitch: bool) -> Envelope {
     }
 }
 
-fn fill_sample_map(
-    ins: &mut Instrument,
-    keyboard: &[u8],
-    high: Option<&[u8]>,
-    sample_count: usize,
-) {
+fn fill_sample_map(ins: &mut Instrument, keyboard: &[u8], high: Option<&[u8]>) {
     for i in 0..120usize {
         if i * 2 + 1 >= keyboard.len() {
             break;
@@ -613,7 +609,7 @@ fn fill_sample_map(
                 sample |= (b as u16) << 8;
             }
         }
-        if sample as usize > sample_count {
+        if sample as usize >= 4000 {
             sample = 0;
         }
         let raw_note = keyboard[i * 2];
@@ -1389,6 +1385,14 @@ fn map_it_effect(raw_command: u8, param: u8) -> EffectCommand {
             op: fx::TONE_PORTA_VOL_SLIDE,
             param,
         },
+        b'M' => EffectCommand {
+            op: fx::CHANNEL_VOLUME,
+            param,
+        },
+        b'N' => EffectCommand {
+            op: fx::CHANNEL_VOL_SLIDE,
+            param,
+        },
         b'I' => EffectCommand {
             op: fx::TREMOR,
             param,
@@ -1570,6 +1574,11 @@ fn apply_xtpm_field(ins: &mut Instrument, code: &[u8], field: &[u8]) {
         b"..SP" => {
             if let Some(&b) = field.first() {
                 ins.pan_swing = b.min(64);
+            }
+        }
+        b"..RV" => {
+            if let Some(&b) = field.first() {
+                ins.volume_swing = b.min(100);
             }
         }
         b".ANN" => {
@@ -1844,10 +1853,10 @@ mod tests {
         let mut instrument = vec![0u8; 554];
         instrument[0..4].copy_from_slice(b"IMPI");
         instrument[27] = 64;
-        let parsed = parse_new_instrument(&instrument, &instrument, 0, 1);
+        let parsed = parse_new_instrument(&instrument, &instrument, 0);
         assert_eq!(parsed.pan_swing, 64);
         instrument[27] = 99;
-        let parsed = parse_new_instrument(&instrument, &instrument, 0, 1);
+        let parsed = parse_new_instrument(&instrument, &instrument, 0);
         assert_eq!(parsed.pan_swing, 64);
         apply_xtpm_field(&mut ins, b"..SP", &[64]);
         assert_eq!(ins.pan_swing, 64);

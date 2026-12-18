@@ -23,8 +23,10 @@ while !player.is_finished() {
 
 ## Parity with libopenmpt
 
-`xtask` renders each module in `testdata/modules` twice — once with this
-player, once with libopenmpt through a small C helper (`xtask/reference.c`)
+`xtask` renders each module in `testdata/modules`,
+`tests/fixtures/reference` and `tests/fixtures/openmpt-failing` twice — once
+with this player, once with libopenmpt through a small C helper
+(`xtask/reference.c`)
 — and compares loudness envelope, duration, stereo balance and the
 sample-level waveform. The waveform check matches the gain first, searches
 for the best time offset within ±48 frames (±1 ms), and then measures stereo
@@ -41,9 +43,10 @@ still fails.
 cargo run -p xtask --release -- --html target/report/index.html
 ```
 
-The HTML report writes both renders of each module as WAV files in a `wavs/`
-folder beside the page for playback and download. Trailing silence is trimmed
-from each WAV to stay under the GitHub Pages 1 GB limit.
+The HTML report writes both renders of each module as Ogg Opus files in an
+`audio/` folder beside the page for playback and download. Trailing silence is
+trimmed from each render before Opus encoding, so the full report stays below
+the GitHub Pages 1 GB site limit.
 
 Parity results are recorded against **libopenmpt 0.6.9**. CI pins the exact
 Debian 12 "bookworm" packages `libopenmpt-dev=0.6.9-1` and
@@ -103,9 +106,14 @@ with click-free ramps.
 The parsers reject short files, unknown `TDZx` channel counts, empty order
 lists, missing patterns and truncated sample data.
 
-On the current corpus, 177 of 177 compared modules pass the libopenmpt 0.6.9
-parity check. Fifteen modules are skipped: twelve because libopenmpt renders
-them as silence (including the four `flt_am_*` modules), one because
+The parity report includes `testdata/modules`, the 126 reference songs in
+`tests/fixtures/reference`, and the 117 failing OpenMPT test modules in
+`tests/fixtures/openmpt-failing`. The report-only modules are not part of the
+passing parity test corpus, so each failure can be played and compared directly
+against libopenmpt without breaking the parity test. On the test modules in
+`testdata/modules`, 177 of 177 compared modules pass the libopenmpt 0.6.9 parity
+check. Fifteen modules are skipped: twelve because libopenmpt renders them as
+silence (including the four `flt_am_*` modules), one because
 `ice21_ambiguous.xm` has no valid XM signature, and two because their
 libopenmpt renders are nondeterministic (`storlek_19.it` and
 `storlek_20.it`).

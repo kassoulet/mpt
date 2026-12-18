@@ -6,7 +6,10 @@ library at build time.
 - `modules/` — modules downloaded from the public test suites of
   [libxmp](https://github.com/libxmp/libxmp/tree/master/test-dev/data) and
   [OpenMPT](https://github.com/openmpt/openmpt/tree/master/test). They are
-  the parity corpus for `xtask` and the `renders_match_libopenmpt` test.
+  part of the parity corpus for `xtask` and the `renders_match_libopenmpt`
+  test, together with the reference songs in `tests/fixtures/reference`. The
+  failing OpenMPT modules in `tests/fixtures/openmpt-failing` appear only in
+  the HTML parity report.
   Four local IT fixtures (`it_old_modplug_playback.it`,
   `it_nna_background_voice.it`, `it_nna_note_fade_background.it` and
   `it_dna_background_voice.it`) cover old ModPlug playback and NNA/DNA

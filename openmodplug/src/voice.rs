@@ -449,11 +449,10 @@ impl SampleSource for Reader<'_> {
         let i = match self.mode {
             Some(LoopMode::Forward) if self.end > self.start && !self.zero_end => {
                 let start = self.start as i64;
-                if index < start {
-                    index
-                } else {
-                    start + (index - start) % (self.end as i64 - start)
-                }
+                let len = self.end as i64 - start;
+                // The loop wraps in both directions so interpolation taps
+                // before the loop start read the loop tail.
+                start + (index - start).rem_euclid(len)
             }
             Some(LoopMode::PingPong) if self.end > self.start + 1 => {
                 let start = self.start as i64;

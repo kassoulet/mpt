@@ -208,29 +208,49 @@ fn reference_binary() -> Option<&'static Path> {
     .as_deref()
 }
 
-/// Every MOD, S3M, XM, IT or MPTM module in `testdata/modules`, sorted.
-pub fn default_corpus() -> Vec<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/modules");
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(OsStr::to_str)
-                .map(|e| {
-                    e.eq_ignore_ascii_case("mod")
-                        || e.eq_ignore_ascii_case("s3m")
-                        || e.eq_ignore_ascii_case("xm")
-                        || e.eq_ignore_ascii_case("it")
-                        || e.eq_ignore_ascii_case("mptm")
-                })
-                .unwrap_or(false)
-        })
-        .collect();
+/// Every MOD, S3M, XM, IT or MPTM module that should pass parity checks:
+/// `testdata/modules` and `tests/fixtures/reference`, sorted.
+pub fn parity_corpus() -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut paths = Vec::new();
+    collect_modules(&root.join("testdata/modules"), &mut paths);
+    collect_modules(&root.join("tests/fixtures/reference"), &mut paths);
     paths.sort();
     paths
+}
+
+/// Every module shown in the HTML report: the parity corpus plus the
+/// report-only failing OpenMPT modules, sorted.
+pub fn default_corpus() -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut paths = parity_corpus();
+    collect_modules(&root.join("tests/fixtures/openmpt-failing"), &mut paths);
+    paths.sort();
+    paths
+}
+
+fn collect_modules(dir: &Path, paths: &mut Vec<PathBuf>) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_modules(&path, paths);
+            continue;
+        }
+        let is_module = path.extension().and_then(OsStr::to_str).is_some_and(|e| {
+            e.eq_ignore_ascii_case("mod")
+                || e.eq_ignore_ascii_case("s3m")
+                || e.eq_ignore_ascii_case("xm")
+                || e.eq_ignore_ascii_case("it")
+                || e.eq_ignore_ascii_case("mptm")
+        });
+        if is_module {
+            paths.push(path);
+        }
+    }
 }
 
 /// Renders one module with both players and compares their envelopes.
@@ -328,8 +348,15 @@ fn measure(name: String, ours: &[f32], reference: &[f32], ours_finished: bool) -
     let ref_l = left(&reference[..frames * 2]);
     let ref_r = right(&reference[..frames * 2]);
 
-    let ours_env = envelope(&ours_l, &ours_r, ENVELOPE_FRAMES);
-    let ref_env = envelope(&ref_l, &ref_r, ENVELOPE_FRAMES);
+    let mut ours_env = envelope(&ours_l, &ours_r, ENVELOPE_FRAMES);
+    let mut ref_env = envelope(&ref_l, &ref_r, ENVELOPE_FRAMES);
+    // When a stereo signal is nearly anti-phase (e.g. surround-only channels),
+    // the mono downmix cancels almost completely. Use stereo energy for both
+    // renders in that case so the envelope still measures loudness dynamics.
+    if rms(&ref_env) <= 0.01 * rms(reference) {
+        ours_env = stereo_envelope(&ours_l, &ours_r, ENVELOPE_FRAMES);
+        ref_env = stereo_envelope(&ref_l, &ref_r, ENVELOPE_FRAMES);
+    }
     let scale = rms(&ref_env) / rms(&ours_env).max(1e-12);
     let normalized: Vec<f32> = ours_env.iter().map(|v| v * scale).collect();
     let wave = waveform(&ours_l, &ours_r, &ref_l, &ref_r);
@@ -595,6 +622,17 @@ fn envelope(left: &[f32], right: &[f32], window: usize) -> Vec<f32> {
                     m * m
                 })
                 .sum();
+            (sum / l.len().max(1) as f32).sqrt()
+        })
+        .collect()
+}
+
+/// RMS of both stereo channels, one value per `window` frames.
+fn stereo_envelope(left: &[f32], right: &[f32], window: usize) -> Vec<f32> {
+    left.chunks(window)
+        .zip(right.chunks(window))
+        .map(|(l, r)| {
+            let sum: f32 = l.iter().zip(r).map(|(l, r)| 0.5 * (l * l + r * r)).sum();
             (sum / l.len().max(1) as f32).sqrt()
         })
         .collect()

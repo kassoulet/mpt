@@ -8,6 +8,7 @@ description = "Differential test harness against libopenmpt"
 
 [dependencies]
 openmodplug = { path = "../openmodplug" }
+opus-pure = "0.2.6"
 openmodplug-formats = { path = "../openmodplug-formats" }
 
 [lib]

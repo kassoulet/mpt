@@ -86,6 +86,8 @@ pub struct PlaybackQuirks {
     pub xm_ft2_ramping: bool,
     /// kFT2ReloadSampleSettings (volume reload on note delay without instrument).
     pub xm_ft2_reload_settings: bool,
+    /// kFT2FinetunePrecision: truncate the lower three finetune bits.
+    pub xm_finetune_precision: bool,
     pub s3m_shared_effect_memory: bool,
     pub s3m_fast_volume_slides: bool,
     /// kST3NoMutedChannels: muted S3M channels skip all cell and effect work.
@@ -223,6 +225,8 @@ pub struct Instrument {
     pub default_pan: Option<u8>,
     /// IT instrument random pan swing (0..=64).
     pub pan_swing: u8,
+    /// IT instrument random volume swing (0..=100).
+    pub volume_swing: u8,
     pub nna: NewNoteAction,
     pub dct: DuplicateCheckType,
     pub dca: DuplicateCheckAction,
@@ -247,6 +251,7 @@ impl Default for Instrument {
             global_volume: 128,
             default_pan: None,
             pan_swing: 0,
+            volume_swing: 0,
             nna: NewNoteAction::default(),
             dct: DuplicateCheckType::default(),
             dca: DuplicateCheckAction::default(),

@@ -22,7 +22,7 @@ fn renders_match_libopenmpt() {
     );
     let sinc = std::env::var("OPENMODPLUG_PARITY_SINC").is_ok_and(|v| v == "1");
 
-    let corpus = xtask::default_corpus();
+    let corpus = xtask::parity_corpus();
     assert!(!corpus.is_empty(), "testdata/modules has no module files");
 
     let mut failures = Vec::new();

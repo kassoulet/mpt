@@ -1,11 +1,12 @@
 use std::{
     env, fs,
-    io::{BufWriter, Write},
+    io::BufWriter,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
-use xtask::{Report, SAMPLE_RATE};
+use opus_pure::{Application, OggOpusWriter, OpusEncoder, OpusHead, MAX_PACKET_BYTES};
+use xtask::Report;
 
 fn main() -> ExitCode {
     let mut sinc = false;
@@ -25,7 +26,7 @@ fn main() -> ExitCode {
             "-h" | "--help" => {
                 println!("usage: xtask [--sinc] [--html report.html] [module ...]");
                 println!();
-                println!("Without paths, compares every module in testdata/modules.");
+                println!("Without paths, compares every module in testdata/modules, tests/fixtures/reference and tests/fixtures/openmpt-failing.");
                 return ExitCode::SUCCESS;
             }
             _ => paths.push(PathBuf::from(arg)),
@@ -56,9 +57,9 @@ fn main() -> ExitCode {
         );
     }
 
-    let wav_dir = match &html {
+    let audio_dir = match &html {
         Some(path) => {
-            let dir = report_dir(path).join("wavs");
+            let dir = report_dir(path).join("audio");
             if let Err(err) = fs::create_dir_all(&dir) {
                 eprintln!("cannot create {}: {err}", dir.display());
                 return ExitCode::FAILURE;
@@ -87,9 +88,9 @@ fn main() -> ExitCode {
                 ours,
                 reference,
             }) => {
-                if let Some(dir) = &wav_dir {
-                    if let Err(err) = write_render_wavs(dir, &report.name, &ours, &reference) {
-                        eprintln!("cannot write WAV for {}: {err}", report.name);
+                if let Some(dir) = &audio_dir {
+                    if let Err(err) = write_render_audio(dir, &report.name, &ours, &reference) {
+                        eprintln!("cannot write audio for {}: {err}", report.name);
                         return ExitCode::FAILURE;
                     }
                 }
@@ -155,8 +156,9 @@ fn report_dir(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-fn wav_base(name: &str) -> String {
-    name.chars()
+fn audio_filename(name: &str, side: &str) -> String {
+    let base: String = name
+        .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
                 c
@@ -164,80 +166,84 @@ fn wav_base(name: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    format!("{base}-{side}.opus")
 }
 
-fn wav_filename(name: &str, side: &str) -> String {
-    format!("{}-{side}.wav", wav_base(name))
-}
-
-fn write_render_wavs(
+fn write_render_audio(
     dir: &Path,
     name: &str,
     ours: &[f32],
     reference: &[f32],
 ) -> std::io::Result<()> {
-    write_wav(&dir.join(wav_filename(name, "ours")), ours)?;
-    write_wav(&dir.join(wav_filename(name, "libopenmpt")), reference)
+    write_opus(&dir.join(audio_filename(name, "ours")), ours)?;
+    write_opus(&dir.join(audio_filename(name, "libopenmpt")), reference)
 }
 
-/// Short silence tail kept after the last audible sample in report WAVs.
-const WAV_TAIL_FRAMES: usize = 2400;
+/// Short silence tail kept after the last audible sample in report audio.
+const AUDIO_TAIL_FRAMES: usize = 2400;
+/// Report audio sample rate and 20 ms Opus frame size.
+const OPUS_SAMPLE_RATE: i32 = 48_000;
+const OPUS_FRAME_FRAMES: usize = 960;
+/// Stereo bitrate for report audio.
+const OPUS_BITRATE: i32 = 96_000;
 
-fn quantize_wav_sample(sample: f32) -> i16 {
-    (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16
+fn audible(sample: f32) -> bool {
+    (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16 != 0
 }
 
-fn write_wav(path: &Path, samples: &[f32]) -> std::io::Result<()> {
+fn write_opus(path: &Path, samples: &[f32]) -> std::io::Result<()> {
     let frames = samples.len() / 2;
-    // Drop trailing silence so long pattern tails do not bloat the published
-    // report past GitHub Pages' 1 GB site limit.
     let mut end_frame = frames;
     while end_frame > 0 {
         let i = (end_frame - 1) * 2;
-        if quantize_wav_sample(samples[i]) != 0 || quantize_wav_sample(samples[i + 1]) != 0 {
+        if audible(samples[i]) || audible(samples[i + 1]) {
             break;
         }
         end_frame -= 1;
     }
-    let frames = (end_frame + WAV_TAIL_FRAMES).min(frames);
-    let riff_len = u32::try_from(frames * 4 + 36).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "render is too long for a WAV file",
-        )
-    })?;
-    let data_len = riff_len - 36;
-    let sample_rate = SAMPLE_RATE as u32;
-    let mut header = Vec::with_capacity(44);
-    header.extend_from_slice(b"RIFF");
-    header.extend_from_slice(&riff_len.to_le_bytes());
-    header.extend_from_slice(b"WAVEfmt ");
-    header.extend_from_slice(&16u32.to_le_bytes());
-    header.extend_from_slice(&1u16.to_le_bytes());
-    header.extend_from_slice(&2u16.to_le_bytes());
-    header.extend_from_slice(&sample_rate.to_le_bytes());
-    header.extend_from_slice(&(sample_rate * 4).to_le_bytes());
-    header.extend_from_slice(&4u16.to_le_bytes());
-    header.extend_from_slice(&16u16.to_le_bytes());
-    header.extend_from_slice(b"data");
-    header.extend_from_slice(&data_len.to_le_bytes());
-
-    let mut file = BufWriter::new(fs::File::create(path)?);
-    file.write_all(&header)?;
-    let mut chunk = Vec::with_capacity(4096 * 4);
-    for block in samples[..frames * 2].chunks(4096 * 2) {
-        chunk.clear();
-        for &sample in block {
-            let value = quantize_wav_sample(sample);
-            chunk.extend_from_slice(&value.to_le_bytes());
+    let frames = (end_frame + AUDIO_TAIL_FRAMES).min(frames);
+    let mut encoder = OpusEncoder::new(OPUS_SAMPLE_RATE, 2, Application::Audio).map_err(opus_io)?;
+    encoder.bitrate_bps = OPUS_BITRATE;
+    let head = OpusHead::for_encoder(&encoder, OPUS_SAMPLE_RATE as u32);
+    let pre_skip = i64::from(head.pre_skip);
+    let packet_frames = (frames + pre_skip as usize).div_ceil(OPUS_FRAME_FRAMES);
+    let final_granule = pre_skip + frames as i64;
+    let file = BufWriter::new(fs::File::create(path)?);
+    let mut writer = OggOpusWriter::new(file, head).map_err(opus_io)?;
+    let mut packet = vec![0u8; MAX_PACKET_BYTES];
+    let mut block = vec![0.0f32; OPUS_FRAME_FRAMES * 2];
+    for packet_index in 0..packet_frames {
+        let start = (packet_index * OPUS_FRAME_FRAMES).min(frames);
+        let end = (start + OPUS_FRAME_FRAMES).min(frames);
+        block.fill(0.0);
+        block[..(end - start) * 2].copy_from_slice(&samples[start * 2..end * 2]);
+        let len = encoder
+            .encode(&block, OPUS_FRAME_FRAMES, &mut packet)
+            .map_err(opus_io)?;
+        if packet_index + 1 == packet_frames {
+            let duration = u32::try_from(final_granule - writer.granule()).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid Opus final granule position",
+                )
+            })?;
+            writer
+                .write_packet_with_duration(&packet[..len], duration)
+                .map_err(opus_io)?;
+        } else {
+            writer.write_packet(&packet[..len]).map_err(opus_io)?;
         }
-        file.write_all(&chunk)?;
     }
-    file.flush()
+    writer.finish().map_err(opus_io)?;
+    Ok(())
 }
 
-/// One page plus sidecar WAV files, so CI can publish it as-is.
+fn opus_io(err: opus_pure::Error) -> std::io::Error {
+    std::io::Error::other(err)
+}
+
+/// One page plus sidecar Opus files, so CI can publish it as-is.
 fn render_html(
     sinc: bool,
     reference_version: &str,
@@ -248,14 +254,14 @@ fn render_html(
     let mut rows = String::new();
     for report in reports {
         let verdict = if report.passed() { "ok" } else { "fail" };
-        let ours = format!("wavs/{}", wav_filename(&report.name, "ours"));
-        let reference = format!("wavs/{}", wav_filename(&report.name, "libopenmpt"));
+        let ours = format!("audio/{}", audio_filename(&report.name, "ours"));
+        let reference = format!("audio/{}", audio_filename(&report.name, "libopenmpt"));
         let renders = format!(
             "<div class=\"render\"><span class=\"label\">ours</span>\
-             <audio controls preload=\"none\" src=\"{ours}\"></audio>\
+             <audio controls preload=\"none\"><source src=\"{ours}\" type=\"audio/ogg; codecs=opus\"></audio>\
              <a href=\"{ours}\" download>download</a></div>\
              <div class=\"render\"><span class=\"label\">libopenmpt</span>\
-             <audio controls preload=\"none\" src=\"{reference}\"></audio>\
+             <audio controls preload=\"none\"><source src=\"{reference}\" type=\"audio/ogg; codecs=opus\"></audio>\
              <a href=\"{reference}\" download>download</a></div>"
         );
         rows.push_str(&format!(
@@ -310,7 +316,9 @@ code {{ background: #f6f8fa; padding: 0 .2rem; border-radius: 3px; }}
 <p class="lead">Both players render the same tracker module at 48 kHz stereo; the loudness
 envelope, stereo balance and gain-matched waveform samples are compared against
 libopenmpt <code>{reference_version}</code> (recorded version <code>{recorded_version}</code>, Debian package <code>{package_version}</code>).
-Each render is also available as a 16-bit stereo WAV file for playback or download.</p>
+Each render is also available as an Ogg Opus audio file for playback or
+download. Current Chrome, Firefox, Edge, and Safari 18.4 or newer can play
+Opus in the page; use the download links in older browsers.</p>
 <p class="summary"><b>{passed}/{total}</b> modules match libopenmpt
 ({failed} failed, {skipped} skipped) · kernel: <code>{kernel}</code></p>
 <table>

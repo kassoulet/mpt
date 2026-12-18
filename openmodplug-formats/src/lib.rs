@@ -905,6 +905,7 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
     let mut has_stpm = false;
     let mut stpm_mix: Option<u8> = None;
     let mut stpm_msf: Option<&[u8]> = None;
+    let mut stpm_version: Option<u32> = None;
     if let Some(rel) = data[pos.min(data.len())..]
         .windows(4)
         .position(|w| w == b"STPM")
@@ -922,6 +923,11 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
                 stpm_mix = Some(data[q]);
             } else if code == b".FSM" {
                 stpm_msf = Some(&data[q..q + sz]);
+            } else if code == b"VWSL" && sz >= 4 {
+                let v = read_u32_le(data, q);
+                if v != 0 {
+                    stpm_version = Some(v);
+                }
             }
             q += sz;
         }
@@ -1036,7 +1042,12 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
 
     let mut xm_ft2_ramping = (made_ft2_generic || mix_compatible) && !has_stpm;
     let mut xm_ft2_reload_settings = (made_ft2_generic || mix_compatible) && !has_stpm;
+    let mut xm_finetune_precision = !(made_modplug_1_09 || (made_new_modplug && made_confirmed));
+    if made_openmpt && !has_stpm {
+        xm_finetune_precision = tracker_version >= 0x01220719;
+    }
     if has_stpm {
+        xm_finetune_precision = false;
         if let Some(msf) = stpm_msf {
             let bit = |idx: usize| -> bool {
                 msf.get(idx / 8)
@@ -1046,6 +1057,15 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
             // kFT2VolumeRamping = 4, kFT2ReloadSampleSettings = 65.
             xm_ft2_ramping = bit(4);
             xm_ft2_reload_settings = bit(65);
+            // OpenMPT upgrades pre-1.26 XM files in compatible mode based on
+            // their saved-with version. kFT2FinetunePrecision was added in
+            // 1.22.07.19; newer files store the flag explicitly (bit 76).
+            let saved = stpm_version.unwrap_or(tracker_version);
+            if saved >= 0x01260000 {
+                xm_finetune_precision = bit(76);
+            } else if bit(0) {
+                xm_finetune_precision = saved >= 0x01220719;
+            }
         }
     }
     let mut ft2_pattern_loop_bug = true;
@@ -1098,6 +1118,7 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
             xm_zxx_disabled: made_ft2_generic && !has_midi_config,
             xm_ft2_ramping,
             xm_ft2_reload_settings,
+            xm_finetune_precision,
             ..Default::default()
         },
         initial_speed: if speed_header == 0 { 6 } else { speed_header },
