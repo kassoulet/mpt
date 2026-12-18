@@ -109,14 +109,13 @@ impl Operator {
 
 #[derive(Clone, Copy)]
 struct Channel {
-    ops: [usize; 4],
+    ops: [usize; 2],
     freq: u16,
     octave: u16,
     phase_step: u32,
     key_scale_number: u16,
     feedback_shift: u16,
     modulation_type: u16,
-    enable: bool,
     left_enable: bool,
     right_enable: bool,
 }
@@ -124,14 +123,13 @@ struct Channel {
 impl Channel {
     fn new() -> Self {
         Self {
-            ops: [0; 4],
+            ops: [0; 2],
             freq: 0,
             octave: 0,
             phase_step: 0,
             key_scale_number: 0,
             feedback_shift: 0,
             modulation_type: 0,
-            enable: true,
             left_enable: true,
             right_enable: true,
         }
@@ -194,7 +192,7 @@ impl Opal {
         ];
         for i in 0..NUM_CHANNELS {
             let op = chan_ops[i];
-            opal.chan[i].ops = [op, op + 3, op + 6, op + 9];
+            opal.chan[i].ops = [op, op + 3];
             opal.op[op].master_chan = i;
             opal.op[op + 3].master_chan = i;
         }
@@ -593,9 +591,6 @@ impl Opal {
 
     fn channel_output(&mut self, ch: usize) -> (i16, i16) {
         let c = self.chan[ch];
-        if !c.enable {
-            return (0, 0);
-        }
         let mut vibrato = ((c.freq >> 7) & 7) as i32;
         if !self.vibrato_depth {
             vibrato >>= 1;
@@ -676,8 +671,6 @@ impl Opal {
 }
 
 const OPL_CHANNELS: usize = 18;
-const OPL_CHANNEL_CUT: u8 = 0x80;
-const OPL_CHANNEL_MASK: u8 = 0x7F;
 const OPL_CHANNEL_INVALID: u8 = 0xFF;
 const KEYON_BIT: u8 = 0x20;
 const CONNECTION_BIT: u8 = 0x01;
@@ -693,22 +686,17 @@ pub(crate) struct Opl {
     opl_to_chan: [u8; 256],
     chan_to_opl: [u8; 256],
     patches: [[u8; 12]; OPL_CHANNELS],
-    active: bool,
 }
 
 impl Opl {
     pub(crate) fn new(sample_rate: i32) -> Self {
-        let mut opl = Self {
+        Self {
             opal: Opal::new(sample_rate),
             key_on_block: [0; OPL_CHANNELS],
-            opl_to_chan: [255; 256],
-            chan_to_opl: [255; 256],
+            opl_to_chan: [OPL_CHANNEL_INVALID; 256],
+            chan_to_opl: [OPL_CHANNEL_INVALID; 256],
             patches: [[0; 12]; OPL_CHANNELS],
-            active: false,
-        };
-        opl.port(0x105, 1);
-        opl.port(0x104, 0);
-        opl
+        }
     }
 
     fn port(&mut self, reg: u16, val: u8) {
@@ -735,17 +723,7 @@ impl Opl {
         if c >= 256 {
             return OPL_CHANNEL_INVALID;
         }
-        let v = self.chan_to_opl[c];
-        if v & OPL_CHANNEL_CUT != 0 || v == OPL_CHANNEL_INVALID {
-            OPL_CHANNEL_INVALID
-        } else {
-            v & OPL_CHANNEL_MASK
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn is_active(&self, c: usize) -> bool {
-        self.get_voice(c) != OPL_CHANNEL_INVALID
+        self.chan_to_opl[c]
     }
 
     fn allocate_voice(&mut self, c: usize) -> u8 {
@@ -754,20 +732,9 @@ impl Opl {
         }
         let existing = self.chan_to_opl[c];
         if existing != OPL_CHANNEL_INVALID {
-            if existing & OPL_CHANNEL_CUT == 0 {
-                return existing;
-            }
-            let v = existing & OPL_CHANNEL_MASK;
-            if self.opl_to_chan[v as usize] == OPL_CHANNEL_INVALID
-                || self.opl_to_chan[v as usize] as usize == c
-            {
-                self.opl_to_chan[v as usize] = c as u8;
-                self.chan_to_opl[c] = v;
-                return v;
-            }
+            return existing;
         }
         let mut released = OPL_CHANNEL_INVALID;
-        let mut released_cut = OPL_CHANNEL_INVALID;
         for opl_ch in 0..OPL_CHANNELS {
             if self.opl_to_chan[opl_ch] == OPL_CHANNEL_INVALID {
                 self.opl_to_chan[opl_ch] = c as u8;
@@ -775,16 +742,9 @@ impl Opl {
                 return opl_ch as u8;
             } else if self.key_on_block[opl_ch] & KEYON_BIT == 0 {
                 released = opl_ch as u8;
-                let owner = self.opl_to_chan[opl_ch] as usize;
-                if owner < 256 && self.chan_to_opl[owner] & OPL_CHANNEL_CUT != 0 {
-                    released_cut = opl_ch as u8;
-                }
             }
         }
         if released != OPL_CHANNEL_INVALID {
-            if released_cut != OPL_CHANNEL_INVALID {
-                released = released_cut;
-            }
             let old_owner = self.opl_to_chan[released as usize] as usize;
             if old_owner < 256 {
                 self.chan_to_opl[old_owner] = OPL_CHANNEL_INVALID;
@@ -803,20 +763,6 @@ impl Opl {
         self.key_on_block[opl_ch as usize] &= !KEYON_BIT;
         let value = self.key_on_block[opl_ch as usize];
         self.port(0xB0 | Self::channel_to_register(opl_ch), value);
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn note_cut(&mut self, c: usize, unassign: bool) {
-        let opl_ch = self.get_voice(c);
-        if opl_ch == OPL_CHANNEL_INVALID {
-            return;
-        }
-        self.note_off(c);
-        self.volume(c, 0, false);
-        if unassign && c < 256 {
-            self.opl_to_chan[opl_ch as usize] = OPL_CHANNEL_INVALID;
-            self.chan_to_opl[c] |= OPL_CHANNEL_CUT;
-        }
     }
 
     pub(crate) fn frequency(
@@ -866,7 +812,6 @@ impl Opl {
         self.port(0xA0 | channel, fnum as u8);
         let kb = self.key_on_block[opl_ch as usize];
         self.port(0xB0 | channel, kb);
-        self.active = true;
     }
 
     fn calc_volume(tracker_vol: u8, ksl_volume: u8) -> u8 {
@@ -882,7 +827,7 @@ impl Opl {
         (ksl_volume & 0xC0) | level as u8
     }
 
-    pub(crate) fn volume(&mut self, c: usize, vol: u8, apply_to_modulator: bool) {
+    pub(crate) fn volume(&mut self, c: usize, vol: u8) {
         let opl_ch = self.get_voice(c);
         if opl_ch == OPL_CHANNEL_INVALID {
             return;
@@ -890,20 +835,18 @@ impl Opl {
         let patch = self.patches[opl_ch as usize];
         let modulator = Self::operator_to_register(opl_ch);
         let carrier = modulator + 3;
-        if patch[10] & CONNECTION_BIT != 0 || apply_to_modulator {
+        if patch[10] & CONNECTION_BIT != 0 {
             let value = Self::calc_volume(vol, patch[2]);
             self.port(0x40 | modulator, value);
         }
-        if !apply_to_modulator {
-            let value = Self::calc_volume(vol, patch[3]);
-            self.port(0x40 | carrier, value);
-        }
+        let value = Self::calc_volume(vol, patch[3]);
+        self.port(0x40 | carrier, value);
     }
 
-    pub(crate) fn pan(&mut self, c: usize, pan: i32) -> i8 {
+    pub(crate) fn pan(&mut self, c: usize, pan: i32) {
         let opl_ch = self.get_voice(c);
         if opl_ch == OPL_CHANNEL_INVALID {
-            return 0;
+            return;
         }
         let patch = self.patches[opl_ch as usize];
         let mut fb_conn = patch[10] & !STEREO_BITS;
@@ -914,8 +857,6 @@ impl Opl {
             fb_conn |= VOICE_TO_RIGHT;
         }
         self.port(0xC0 | Self::channel_to_register(opl_ch), fb_conn);
-        (if fb_conn & VOICE_TO_LEFT != 0 { -1 } else { 0 })
-            + (if fb_conn & VOICE_TO_RIGHT != 0 { 1 } else { 0 })
     }
 
     pub(crate) fn patch(&mut self, c: usize, patch: &[u8; 12]) {
@@ -939,21 +880,6 @@ impl Opl {
 
     pub(crate) fn sample(&mut self) -> (i16, i16) {
         self.opal.sample()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn reset(&mut self) {
-        if self.active {
-            for ch in 0..256 {
-                self.note_cut(ch, true);
-            }
-            self.active = false;
-        }
-        self.key_on_block = [0; OPL_CHANNELS];
-        self.opl_to_chan = [255; 256];
-        self.chan_to_opl = [255; 256];
-        self.port(0x105, 1);
-        self.port(0x104, 0);
     }
 }
 

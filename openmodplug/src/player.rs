@@ -221,13 +221,6 @@ fn muldiv_unsigned(a: u32, b: u32, c: u32) -> u32 {
     (((a as u64) * (b as u64)) / (c as u64)).min(u32::MAX as u64) as u32
 }
 
-fn muldivr_u32(a: u32, b: u32, c: u32) -> u32 {
-    if c == 0 {
-        return u32::MAX;
-    }
-    (((a as u64) * (b as u64) + (c as u64) / 2) / (c as u64)).min(u32::MAX as u64) as u32
-}
-
 /// OpenMPT's GetPeriodFromNote() for tracker formats that use periods.
 fn s3m_period_from_note(note: u8, c5_speed: u32, linear_slides: bool) -> u32 {
     let note = note.min(119) as u32;
@@ -6255,14 +6248,8 @@ impl Player {
                 fx::ARPEGGIO | fx::IT_ARPEGGIO_MEM
                     if !(is_s3m_it && channel.vol_col_op == vol::TONE_PORTA) =>
                 {
-                    if is_it {
-                        if op == fx::ARPEGGIO && param != 0 {
-                            channel.s3m_arpeggio = param;
-                        }
-                    } else if op == fx::ARPEGGIO && param != 0 {
+                    if op == fx::ARPEGGIO && param != 0 {
                         channel.s3m_arpeggio = param;
-                    } else if op == fx::IT_ARPEGGIO_MEM {
-                        let _ = channel.s3m_arpeggio;
                     }
                 }
                 fx::PORTA_UP | fx::PORTA_DOWN => {
@@ -6617,7 +6604,7 @@ impl Player {
         }
         self.update_pitch(ch, extra, cyc);
         self.sync_voice(ch);
-        if self.module.format == ModuleFormat::S3m && self.opl.is_some() {
+        if self.module.format == ModuleFormat::S3m {
             self.update_opl(ch);
         }
     }
@@ -6643,15 +6630,15 @@ impl Player {
             return;
         }
         if !c.adlib_keyoff {
-            let milli_hertz = muldivr_u32(c.last_freq_fixed, 261_625, 8363 << 4);
+            let milli_hertz = muldivr64(c.last_freq_fixed, 261_625, 8363 << 4);
             opl.frequency(ch, milli_hertz, false, false);
         }
-        let volume = muldivr_u32(
+        let volume = muldivr64(
             c.volume as u32 * 256 * c.channel_volume as u32 * sample_data.global_volume as u32,
             63,
             1 << 26,
         );
-        opl.volume(ch, volume.min(255) as u8, false);
+        opl.volume(ch, volume.min(255) as u8);
         opl.pan(ch, c.pan as i32);
     }
 

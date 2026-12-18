@@ -471,16 +471,12 @@ impl SampleSource for Reader<'_> {
             Some(LoopMode::Forward) if self.end > self.start && !self.zero_end => {
                 let start = self.start as i64;
                 let len = self.end as i64 - start;
-                if index < start {
-                    if !self.wrapped_loop {
-                        // The first pass plays the sample data before the loop.
-                        index
-                    } else {
-                        // After wrapping, interpolation taps before the loop
-                        // start read the loop tail.
-                        start + (index - start).rem_euclid(len)
-                    }
+                if index < start && !self.wrapped_loop {
+                    // The first pass plays the sample data before the loop.
+                    index
                 } else {
+                    // After wrapping, interpolation taps before the loop start
+                    // read the loop tail.
                     start + (index - start).rem_euclid(len)
                 }
             }

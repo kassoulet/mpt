@@ -1106,21 +1106,20 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
     let mut xm_ft2_periods = true;
     let mut xm_ft2_noteoff_flags = true;
     let mut xm_ft2_dont_reset_noteoff_porta = true;
-    if mix_original {
+    if mix_original || has_stpm {
         xm_ft2_noteoff_flags = false;
         xm_ft2_dont_reset_noteoff_porta = false;
-    } else if has_stpm {
-        xm_ft2_noteoff_flags = false;
-        xm_ft2_dont_reset_noteoff_porta = false;
-        if let Some(msf) = stpm_msf {
-            let bit = |idx: usize| -> bool {
-                msf.get(idx / 8)
-                    .map(|b| (b >> (idx % 8)) & 1 != 0)
-                    .unwrap_or(false)
-            };
-            // kITFT2DontResetNoteOffOnPorta = 40, kFT2NoteOffFlags = 86.
-            xm_ft2_dont_reset_noteoff_porta = bit(40);
-            xm_ft2_noteoff_flags = bit(86);
+        if has_stpm && !mix_original {
+            if let Some(msf) = stpm_msf {
+                let bit = |idx: usize| -> bool {
+                    msf.get(idx / 8)
+                        .map(|b| (b >> (idx % 8)) & 1 != 0)
+                        .unwrap_or(false)
+                };
+                // kITFT2DontResetNoteOffOnPorta = 40, kFT2NoteOffFlags = 86.
+                xm_ft2_dont_reset_noteoff_porta = bit(40);
+                xm_ft2_noteoff_flags = bit(86);
+            }
         }
     } else if saved_version != 0 {
         xm_ft2_periods = saved_version >= 0x0122_0301;
