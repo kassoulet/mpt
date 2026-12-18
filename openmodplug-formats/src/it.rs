@@ -151,7 +151,7 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
     // ModPlug-made. It resets playback behaviours and uses original mix
     // levels for these files. MPTM files share the IT header fields but are
     // not ModPlug IT files.
-    let it_modplug_old = !is_mptm
+    let it_original_mix = !is_mptm
         && (cwtv == 0x0888
             || cmwt == 0x0888
             || (cwtv == 0x0217 && cmwt == 0x0200 && reserved == 0)
@@ -162,6 +162,13 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
                 && ordnum == 256
                 && sep == 128
                 && data[53] == 0));
+    let it_modplug_1_00a5 = !is_mptm
+        && cwtv == 0x0214
+        && cmwt == 0x0200
+        && data[30] == 0
+        && data[31] == 0
+        && reserved == 0;
+    let it_modplug_old = it_original_mix || it_modplug_1_00a5;
     if it_modplug_old {
         it_old_effects = false;
         it_compatible_gxx = false;
@@ -367,6 +374,7 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
             it_compatible_gxx,
             it_periods_are_hertz,
             it_modplug_old,
+            it_original_mix,
             it_pingpong_mode,
             it_extended_filter_range: flags & 0x1000 != 0 && !it_modplug_old,
             ..Default::default()
@@ -1797,11 +1805,24 @@ mod tests {
             let data = test_it_header(cwtv, cmwt, reserved, ordnum, sep, pwd);
             let quirks = parse_it(&data).unwrap().quirks;
             assert!(quirks.it_modplug_old, "{label}");
+            assert!(quirks.it_original_mix, "{label}");
             assert!(!quirks.it_old_effects, "{label}");
             assert!(!quirks.it_compatible_gxx, "{label}");
             assert!(!quirks.it_periods_are_hertz, "{label}");
             assert!(!quirks.it_extended_filter_range, "{label}");
         }
+    }
+
+    #[test]
+    fn modplug_1_00a5_keeps_compatible_mix_levels() {
+        let data = test_it_header(0x0214, 0x0200, 0, 1, 128, 0);
+        let quirks = parse_it(&data).unwrap().quirks;
+        assert!(quirks.it_modplug_old);
+        assert!(!quirks.it_original_mix);
+        assert!(!quirks.it_old_effects);
+        assert!(!quirks.it_compatible_gxx);
+        assert!(!quirks.it_periods_are_hertz);
+        assert!(!quirks.it_extended_filter_range);
     }
 
     #[test]
@@ -1819,6 +1840,7 @@ mod tests {
             let data = test_it_header(cwtv, cmwt, reserved, ordnum, sep, pwd);
             let quirks = parse_it(&data).unwrap().quirks;
             assert!(!quirks.it_modplug_old, "{label}");
+            assert!(!quirks.it_original_mix, "{label}");
             assert!(quirks.it_old_effects, "{label}");
             assert!(quirks.it_compatible_gxx, "{label}");
             assert!(quirks.it_periods_are_hertz, "{label}");

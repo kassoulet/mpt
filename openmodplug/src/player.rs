@@ -1375,7 +1375,7 @@ impl Player {
                     0x60, 0x60, 0x60, 0x70, 0x80, 0x88, 0x90, 0x98, 0xA0, 0xA4, 0xA8, 0xAC, 0xB0,
                     0xB4, 0xB8, 0xBC,
                 ];
-                if module.quirks.it_modplug_old {
+                if module.quirks.it_original_mix {
                     // MixLevels::Original uses the channel-count pre-amp
                     // attenuation table and the 2/3 original mix level.
                     let nchn32 = nch.clamp(1, 31);
@@ -3541,7 +3541,7 @@ impl Player {
             for cell in &self.scratch {
                 if cell.effect.op == fx::SPEED_TEMPO {
                     let p = cell.effect.param;
-                    if p > 0 && p < 0x20 {
+                    if p > 0 && (p < 0x20 || self.module.quirks.mod_vblank_timing) {
                         self.speed = p as u16;
                     }
                 }
@@ -5544,6 +5544,7 @@ impl Player {
                 }
                 if param < 0x20
                     || matches!(self.module.format, ModuleFormat::S3m | ModuleFormat::It)
+                    || self.module.quirks.mod_vblank_timing
                 {
                     self.speed = param as u16;
                 } else if self.module.quirks.mod_pt_mode {

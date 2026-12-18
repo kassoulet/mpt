@@ -148,6 +148,122 @@ pub fn parse_module(data: &[u8]) -> Result<Module, FormatError> {
     }
 }
 
+fn patterns_have_vblank_fingerprint(patterns: &[Pattern]) -> bool {
+    let mut has_tempo_commands = false;
+    let mut definitely_cia = false;
+    for pattern in patterns {
+        for row in 0..pattern.rows as usize {
+            let mut has_speed = false;
+            let mut has_tempo = false;
+            for ch in 0..pattern.channels as usize {
+                let cell = pattern
+                    .cell(row as u16, ch as u16)
+                    .copied()
+                    .unwrap_or_default();
+                if cell.effect.op != 0x0F {
+                    continue;
+                }
+                let p = cell.effect.param;
+                if p == 0 {
+                    continue;
+                }
+                if p < 0x20 {
+                    has_speed = true;
+                } else {
+                    has_tempo = true;
+                    if p < 100 {
+                        has_tempo_commands = true;
+                    }
+                }
+            }
+            if has_speed && has_tempo {
+                definitely_cia = true;
+            }
+        }
+    }
+    has_tempo_commands && !definitely_cia
+}
+
+fn simulate_mod_length(orders: &[OrderEntry], patterns: &[Pattern], vblank: bool) -> f64 {
+    let mut order = 0usize;
+    let mut row = 0usize;
+    let mut speed = 6u32;
+    let mut tempo = 125u32;
+    let mut total = 0.0f64;
+    let mut steps = 0u32;
+    while order < orders.len() && steps < 1_000_000 {
+        let pattern_index = match orders[order] {
+            OrderEntry::Pattern(p) => p as usize,
+            OrderEntry::Skip => {
+                order += 1;
+                row = 0;
+                continue;
+            }
+            OrderEntry::End => break,
+        };
+        let Some(pattern) = patterns.get(pattern_index) else {
+            order += 1;
+            row = 0;
+            continue;
+        };
+        if row >= pattern.rows as usize {
+            order += 1;
+            row = 0;
+            continue;
+        }
+        let mut jump = None;
+        let mut brk = None;
+        let mut pattern_delay = 0u32;
+        for ch in 0..pattern.channels as usize {
+            let cell = pattern
+                .cell(row as u16, ch as u16)
+                .copied()
+                .unwrap_or_default();
+            match cell.effect.op {
+                0x0F => {
+                    let p = cell.effect.param;
+                    if p != 0 {
+                        if p < 0x20 || vblank {
+                            speed = p as u32;
+                        } else {
+                            tempo = (p as u32).max(32);
+                        }
+                    }
+                }
+                0x0B => jump = Some(cell.effect.param as usize),
+                0x0D => {
+                    let p = cell.effect.param;
+                    brk = Some(((p >> 4) * 10 + (p & 0x0F)) as usize);
+                }
+                0x0E if cell.effect.param >> 4 == 0x0E => {
+                    pattern_delay = (cell.effect.param & 0x0F) as u32;
+                }
+                _ => {}
+            }
+        }
+        total += speed as f64 * (1 + pattern_delay) as f64 * 2.5 / tempo as f64;
+        steps += 1;
+        if let Some(target) = jump {
+            order = target;
+            row = brk.unwrap_or(0);
+        } else if let Some(target) = brk {
+            order += 1;
+            row = target;
+        } else {
+            row += 1;
+        }
+    }
+    total
+}
+
+fn mod_vblank_shortens_song(orders: &[OrderEntry], patterns: &[Pattern]) -> bool {
+    let cia = simulate_mod_length(orders, patterns, false);
+    if cia < 480.0 {
+        return false;
+    }
+    simulate_mod_length(orders, patterns, true) < cia
+}
+
 /// Parses a ProTracker MOD (15 or 31 sample headers, M.K./FLT4/6CHN/xxCH/TDZx/...).
 pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
     let layout = detect_layout(data)?;
@@ -343,6 +459,9 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
     // note range and have no sample with a zero loop length.
     let pt_magic = matches!(&data[1080..1084], b"M.K." | b"M!K!" | b"PATT");
     let pt_mode = pt_magic && only_amiga_notes && !has_rep_len0;
+    let vblank_timing = magic == Some(*b"M.K.")
+        && patterns_have_vblank_fingerprint(&patterns)
+        && mod_vblank_shortens_song(&orders, &patterns);
     // ProTracker's "one-shot loop" behaviour applies in PT mode when 8xx
     // is not used as a sync marker (parameters below 0x30).
     let one_shot_loops = pt_mode && max_panning < 0x30 && data[951] != 0x7F;
@@ -367,6 +486,7 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
             mod_one_shot_loops: one_shot_loops,
             mod_pt_mode: pt_mode,
             mod_ignore_panning: ignore_panning,
+            mod_vblank_timing: vblank_timing,
             ..Default::default()
         },
         channel_settings,

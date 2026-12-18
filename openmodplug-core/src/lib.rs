@@ -123,6 +123,8 @@ pub struct PlaybackQuirks {
     pub it_periods_are_hertz: bool,
     /// Old ModPlug Tracker IT exports disable all compatible-playback quirks.
     pub it_modplug_old: bool,
+    /// Old ModPlug IT exports that use the Original mix level.
+    pub it_original_mix: bool,
     /// IT extended filter range (flags bit 0x1000).
     pub it_extended_filter_range: bool,
     pub pt_swap_on_loop: bool,
@@ -134,6 +136,8 @@ pub struct PlaybackQuirks {
     pub mod_pt_mode: bool,
     /// ProTracker ignores 8xx / E8x panning commands (used as sync markers).
     pub mod_ignore_panning: bool,
+    /// kMODVBlankTiming: all Fxx commands set speed instead of tempo.
+    pub mod_vblank_timing: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
