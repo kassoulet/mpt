@@ -106,7 +106,7 @@ with click-free ramps.
 The parsers reject short files, unknown `TDZx` channel counts, empty order
 lists, missing patterns and truncated sample data.
 
-The parity report includes `testdata/modules`, the 126 reference songs in
+The parity report includes `testdata/modules`, the 148 reference songs in
 `tests/fixtures/reference`, and the 117 failing OpenMPT test modules in
 `tests/fixtures/openmpt-failing`. The report-only modules are not part of the
 passing parity test corpus, so each failure can be played and compared directly
