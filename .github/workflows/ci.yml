@@ -11,10 +11,17 @@ env:
   # 12 "bookworm" packages upstream 0.6.9 as version 0.6.9-1.
   LIBOPENMPT_VERSION: "0.6.9"
   LIBOPENMPT_DEB_VERSION: "0.6.9-1"
+  PREK_VERSION: "0.6.0"
+  # Keep in step with `rust-version` in Cargo.toml.
+  MSRV: "1.88"
+
+# Read-only by default; the deploy job asks for what it needs.
+permissions:
+  contents: read
 
 jobs:
   lint:
-    name: fmt and clippy
+    name: prek checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -22,7 +29,80 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: ./.githooks/pre-commit
+      # The same hooks as `prek install` runs locally (prek.toml): file
+      # hygiene, rustfmt and clippy with warnings denied.
+      - name: Run prek on all files
+        run: pipx run prek==${{ env.PREK_VERSION }} run --all-files --show-diff-on-failure
+
+  docs:
+    name: rustdoc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build documentation with warnings denied
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+
+  no-std:
+    name: no_std build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+      # A bare-metal target has no `std`, so this fails if a library crate
+      # pulls it in by accident.
+      - name: Build library crates for thumbv7em-none-eabihf
+        run: >-
+          cargo build --target thumbv7em-none-eabihf
+          -p openmodplug-core -p openmodplug-dsp -p openmodplug-formats -p openmodplug
+
+  msrv:
+    name: minimum Rust version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.MSRV }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Check library crates and examples with Rust ${{ env.MSRV }}
+        run: >-
+          cargo check --all-targets
+          -p openmodplug-core -p openmodplug-dsp -p openmodplug-formats -p openmodplug
+
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Packages and builds every publishable crate as crates.io would see
+      # it, with the unpublished sibling crates patched in locally.
+      - name: Package publishable crates
+        run: cargo package --workspace --exclude xtask
+
+  cpal-player:
+    name: cpal player example
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/cpal-player
+      - name: Install ALSA headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
+      - name: Clippy
+        run: cargo clippy --manifest-path examples/cpal-player/Cargo.toml -- -D warnings
 
   test:
     name: tests

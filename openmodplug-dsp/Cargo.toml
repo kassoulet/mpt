@@ -2,8 +2,14 @@
 name = "openmodplug-dsp"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories = ["multimedia::audio", "no-std", "mathematics"]
+readme = "README.md"
 description = "no_std resampling and ramping primitives for openmodplug"
 
 [dependencies]
-libm = "0.2"
+libm.workspace = true

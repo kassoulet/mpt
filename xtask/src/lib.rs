@@ -44,7 +44,7 @@ pub struct Report {
     /// `(L^2 - R^2) / (L^2 + R^2)` difference; catches panning mistakes.
     pub balance_delta: f32,
     /// Correlation of the gain-matched stereo waveform at the best lag
-    /// within [`WAVEFORM_MAX_LAG_FRAMES`].
+    /// within [`Report::WAVEFORM_MAX_LAG_FRAMES`].
     pub waveform_corr: f32,
     /// Relative RMS error of the gain-matched stereo waveform at that lag.
     pub waveform_nrmse: f32,
@@ -282,16 +282,15 @@ pub fn compare_with_renders(path: &Path, sinc: bool) -> Result<Comparison, Compa
         return Err(CompareError::SilentReference);
     }
 
-    let config = RenderConfig {
-        sample_rate: SAMPLE_RATE,
-        interpolation: if sinc {
-            InterpolationMode::WindowedSinc8
-        } else {
-            InterpolationMode::Linear
-        },
-        ramp_frames: 0,
-        stereo_separation: Some(128),
+    let mut config = RenderConfig::default();
+    config.sample_rate = SAMPLE_RATE;
+    config.interpolation = if sinc {
+        InterpolationMode::WindowedSinc8
+    } else {
+        InterpolationMode::Linear
     };
+    config.ramp_frames = 0;
+    config.stereo_separation = Some(128);
     let mut player = Player::new(module, config);
     // Give the song a little longer than the reference before declaring that
     // our sequencer never found the end.

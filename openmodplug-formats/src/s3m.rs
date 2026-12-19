@@ -5,7 +5,9 @@ use openmodplug_core::{
     OrderEntry, Pattern, PlaybackQuirks, Sample, SampleData, SampleLoop, VolumeCommand,
 };
 
-use crate::{copy_as_slice, read_u16_le, read_u32_le, text, FormatError};
+use crate::{
+    bounded_sample_frames, copy_as_slice, read_u16_le, read_u32_le, text, CellBudget, FormatError,
+};
 use FormatError::TooShort;
 
 const HEADER_SIZE: usize = 96;
@@ -30,9 +32,6 @@ const TRK_GRAOUMF_TRACKER: u16 = 0x5447;
 const FX_FINE_VIBRATO: u8 = 0x16;
 const FX_PANNING_SLIDE: u8 = 0x17;
 const FX_MIDI: u8 = 0x19;
-
-const MAX_SAMPLE_LENGTH: usize = 0x1000_0000;
-const LARGE_SAMPLE_THRESHOLD: usize = 0x40000;
 
 struct S3mHeader {
     title: [u8; 28],
@@ -353,12 +352,12 @@ fn decode_sample(
     let stereo = header.flags & 0x02 != 0;
     let bytes_per_sample = if bit16 { 2usize } else { 1usize };
     let channels = if stereo { 2usize } else { 1usize };
-    let mut frames = (header.length as usize).min(MAX_SAMPLE_LENGTH);
     let data_offset = header.data_offset();
     let available = data.len().saturating_sub(data_offset);
-    if frames > LARGE_SAMPLE_THRESHOLD {
-        frames = frames.min(available / (bytes_per_sample * channels));
-    }
+    let frames = bounded_sample_frames(
+        header.length as usize,
+        available / (bytes_per_sample * channels),
+    );
     let encoded_size = frames.saturating_mul(bytes_per_sample * channels);
     let source = copy_as_slice(data, data_offset, encoded_size);
 
@@ -452,6 +451,15 @@ fn decode_sample(
 }
 
 /// Parses a Scream Tracker 3 S3M module.
+///
+/// Files saved by other trackers (ModPlug/OpenMPT, Impulse Tracker, Schism
+/// Tracker, ...) are recognised from the header so their playback quirks can
+/// be applied.
+///
+/// # Errors
+///
+/// Returns a [`FormatError`] if the header is not a valid S3M header or the
+/// data is truncated.
 pub fn parse_s3m(data: &[u8]) -> Result<Module, FormatError> {
     let header = S3mHeader::read(data)?;
 
@@ -631,11 +639,13 @@ pub fn parse_s3m(data: &[u8]) -> Result<Module, FormatError> {
         sample_preamp = 48;
     }
 
+    let mut budget = CellBudget::new();
     let mut patterns = Vec::with_capacity(read_patterns);
     let mut pix_play_panning = header.cwtv < TRK_ST3_20;
     let mut zxx_count_left = 0i32;
     let mut zxx_count_right = 0i32;
     for pat_index in 0..read_patterns {
+        budget.take(64, channel_count)?;
         let mut pattern = Pattern::new(64, channel_count as u16);
         let offset = read_u16_le(data, pattern_offsets_pos + pat_index * 2) as usize * 16;
         if offset == 0 || offset >= data.len() {

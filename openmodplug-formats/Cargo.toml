@@ -2,9 +2,17 @@
 name = "openmodplug-formats"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories = ["multimedia::audio", "no-std", "parser-implementations"]
+readme = "README.md"
 description = "Binary format parsers for openmodplug"
 
 [dependencies]
-openmodplug-core = { path = "../openmodplug-core" }
-libm = "0.2"
+openmodplug-core.workspace = true
+
+[dev-dependencies]
+libm.workspace = true

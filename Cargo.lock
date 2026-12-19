@@ -15,6 +15,7 @@ dependencies = [
  "libm",
  "openmodplug-core",
  "openmodplug-dsp",
+ "openmodplug-formats",
 ]
 
 [[package]]

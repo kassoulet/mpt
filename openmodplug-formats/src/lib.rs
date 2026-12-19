@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 extern crate alloc;
 
@@ -20,13 +21,26 @@ mod s3m;
 pub use it::parse_it;
 pub use s3m::parse_s3m;
 
+/// Why a module could not be parsed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FormatError {
-    /// Fewer bytes than the smallest supported header.
+    /// The data ends before a header, pattern or sample it declares.
     TooShort,
-    /// Recognised container that this crate cannot parse yet.
+    /// The data is not a supported module, or its header is invalid.
     Unsupported,
 }
+
+impl core::fmt::Display for FormatError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            FormatError::TooShort => "module data is truncated",
+            FormatError::Unsupported => "unsupported or invalid module format",
+        })
+    }
+}
+
+impl core::error::Error for FormatError {}
 
 /// ProTracker periods for finetune 0, C-1..B-3. Index 12 (428) is the
 /// reference note: libopenmpt renders it at the PAL clock / 856 = 8287.14 Hz,
@@ -136,6 +150,15 @@ fn detect_layout(data: &[u8]) -> Result<Layout, FormatError> {
 }
 
 /// Parses a module, choosing the parser from the file signature.
+///
+/// Data starting with `Extended Module: ` goes to [`parse_xm`], data starting
+/// with `IMPM` (IT and MPTM) to [`parse_it`], data with `SCRM` at offset 44 to
+/// [`parse_s3m`], and anything else to [`parse_mod`].
+///
+/// # Errors
+///
+/// Returns a [`FormatError`] if the selected parser rejects the data as
+/// truncated, malformed or unsupported.
 pub fn parse_module(data: &[u8]) -> Result<Module, FormatError> {
     if data.starts_with(b"Extended Module: ") {
         parse_xm(data)
@@ -265,6 +288,16 @@ fn mod_vblank_shortens_song(orders: &[OrderEntry], patterns: &[Pattern]) -> bool
 }
 
 /// Parses a ProTracker MOD (15 or 31 sample headers, M.K./FLT4/6CHN/xxCH/TDZx/...).
+///
+/// Data without a recognised channel tag at offset 1080 is read as a
+/// 15-sample Soundtracker module.
+///
+/// # Errors
+///
+/// Returns [`FormatError::Unsupported`] for data that carries another
+/// format's signature (XM, IT, S3M, `Ice!`) or declares no channels, and
+/// [`FormatError::TooShort`] when the data ends before the headers, patterns
+/// or samples it declares.
 pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
     let layout = detect_layout(data)?;
 
@@ -547,6 +580,47 @@ pub(crate) fn zero_padded(data: &[u8], at: usize, len: usize) -> Vec<u8> {
     out
 }
 
+/// Truncated samples up to this many frames keep their declared length and
+/// are padded with silence, as libopenmpt does.
+pub(crate) const LARGE_SAMPLE_THRESHOLD: usize = 0x40000;
+/// Hard ceiling on the frames of one sample.
+pub(crate) const MAX_SAMPLE_FRAMES: usize = 0x1000_0000;
+/// Hard ceiling on the cells of all patterns in one module (128 MiB).
+pub(crate) const MAX_PATTERN_CELLS: usize = 1 << 24;
+
+/// Limits a sample's declared frame count so that a header cannot make the
+/// parser allocate far more memory than the file could fill.
+///
+/// `max_frames_from_data` is the most frames the bytes left in the file can
+/// decode to. Short truncations keep their declared length; longer samples
+/// are cut to what the data can hold.
+pub(crate) fn bounded_sample_frames(declared: usize, max_frames_from_data: usize) -> usize {
+    let frames = declared.min(MAX_SAMPLE_FRAMES);
+    if frames > LARGE_SAMPLE_THRESHOLD {
+        frames.min(max_frames_from_data.max(LARGE_SAMPLE_THRESHOLD))
+    } else {
+        frames
+    }
+}
+
+/// Running total of pattern cells, so that many large patterns declared by
+/// small headers cannot exhaust memory.
+pub(crate) struct CellBudget(usize);
+
+impl CellBudget {
+    pub(crate) fn new() -> Self {
+        Self(MAX_PATTERN_CELLS)
+    }
+
+    /// Reserves `rows * channels` cells, or fails if the module would exceed
+    /// [`MAX_PATTERN_CELLS`].
+    pub(crate) fn take(&mut self, rows: usize, channels: usize) -> Result<(), FormatError> {
+        let cells = rows.saturating_mul(channels);
+        self.0 = self.0.checked_sub(cells).ok_or(FormatError::Unsupported)?;
+        Ok(())
+    }
+}
+
 pub(crate) fn copy_as_slice(data: &[u8], at: usize, len: usize) -> Vec<u8> {
     if at >= data.len() || len == 0 {
         return Vec::new();
@@ -611,7 +685,8 @@ fn xm_decode_sample(
     let stereo = header.flags & XM_SAMPLE_STEREO != 0;
     let elem_bytes = if bit16 { 2usize } else { 1usize };
     let frame_bytes = elem_bytes * if stereo { 2 } else { 1 };
-    let frames = header.length as usize / frame_bytes;
+    let declared_frames = header.length as usize / frame_bytes;
+    let frames = bounded_sample_frames(declared_frames, source.len() / frame_bytes);
 
     let data = match (bit16, stereo) {
         (false, false) => {
@@ -647,7 +722,7 @@ fn xm_decode_sample(
                     left = left.wrapping_add(b);
                     slot[0] = left as i8;
                 }
-                if let Some(&b) = source.get(frames + i) {
+                if let Some(&b) = source.get(declared_frames + i) {
                     right = right.wrapping_add(b);
                     slot[1] = right as i8;
                 }
@@ -658,7 +733,7 @@ fn xm_decode_sample(
             let mut out = vec![[0i16; 2]; frames];
             let mut left = 0u16;
             let mut right = 0u16;
-            let left_bytes = frames * 2;
+            let left_bytes = declared_frames * 2;
             for (i, slot) in out.iter_mut().enumerate() {
                 let at = i * 2;
                 if at + 1 < source.len() {
@@ -700,7 +775,13 @@ fn xm_decode_sample(
     (data, loop_info)
 }
 
-/// Parses a FastTracker 2 XM module (version 1.04).
+/// Parses a FastTracker 2 XM module (version 1.04 or later).
+///
+/// # Errors
+///
+/// Returns [`FormatError::Unsupported`] for older XM versions or an invalid
+/// header (such as 0 or more than 127 channels), and
+/// [`FormatError::TooShort`] when the data is truncated.
 pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
     if !data.starts_with(b"Extended Module: ") || data.len() < 80 {
         return Err(FormatError::TooShort);
@@ -758,9 +839,11 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
     let mut pos = 60usize.saturating_add(header_size as usize);
     let mut sample_reserved = 0u8;
     let mut any_bidi_loop_flags = false;
+    let mut budget = CellBudget::new();
     let mut patterns = Vec::with_capacity(pattern_count);
     for _ in 0..pattern_count {
         if pos >= data.len() {
+            budget.take(64, channels as usize)?;
             patterns.push(Pattern::new(64, channels));
             continue;
         }
@@ -780,6 +863,7 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
         let packed = copy_as_slice(data, data_start, packed_size as usize);
         pos = data_start.saturating_add(packed_size as usize);
 
+        budget.take(rows as usize, channels as usize)?;
         let mut pattern = Pattern::new(rows, channels);
         let mut q = 0usize;
         let read_byte = |q: &mut usize| -> u8 {

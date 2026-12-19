@@ -9,15 +9,7 @@ fn trace() {
     let data = fs::read(path).unwrap();
     let module = openmodplug_formats::parse_module(&data).unwrap();
     if let Ok(dump) = std::env::var("TRACE_DUMP") {
-        let mut player = openmodplug::Player::new(
-            module,
-            openmodplug::RenderConfig {
-                sample_rate: 48000.0,
-                interpolation: openmodplug::InterpolationMode::Linear,
-                ramp_frames: 0,
-                stereo_separation: Some(128),
-            },
-        );
+        let mut player = openmodplug::Player::new(module, linear_config());
         let mut out = Vec::new();
         let mut buf = vec![0.0f32; 4096 * 2];
         while !player.is_finished() {
@@ -63,15 +55,7 @@ fn trace() {
     if std::env::var("TRACE_ROWS").is_err() {
         return;
     }
-    let mut player = openmodplug::Player::new(
-        module,
-        openmodplug::RenderConfig {
-            sample_rate: 48000.0,
-            interpolation: openmodplug::InterpolationMode::Linear,
-            ramp_frames: 0,
-            stereo_separation: Some(128),
-        },
-    );
+    let mut player = openmodplug::Player::new(module, linear_config());
     let mut buf = vec![0.0f32; 512];
     let mut frames = 0u64;
     let mut current = (usize::MAX, u16::MAX);
@@ -105,4 +89,13 @@ fn trace() {
         frames += 256;
     }
     eprintln!("finished={}", player.is_finished());
+}
+
+fn linear_config() -> openmodplug::RenderConfig {
+    let mut config = openmodplug::RenderConfig::default();
+    config.sample_rate = 48000.0;
+    config.interpolation = openmodplug::InterpolationMode::Linear;
+    config.ramp_frames = 0;
+    config.stereo_separation = Some(128);
+    config
 }

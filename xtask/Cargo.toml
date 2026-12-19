@@ -2,14 +2,15 @@
 name = "xtask"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 description = "Differential test harness against libopenmpt"
 
 [dependencies]
-openmodplug = { path = "../openmodplug" }
+openmodplug.workspace = true
 opus-pure = "0.2.6"
-openmodplug-formats = { path = "../openmodplug-formats" }
+openmodplug-formats.workspace = true
 
 [lib]
 name = "xtask"

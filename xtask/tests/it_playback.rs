@@ -17,15 +17,12 @@ fn load(name: &str) -> Module {
 }
 
 fn render(module: Module) -> Vec<f32> {
-    let mut player = openmodplug::Player::new(
-        module,
-        openmodplug::RenderConfig {
-            sample_rate: 48_000.0,
-            interpolation: openmodplug::InterpolationMode::Linear,
-            ramp_frames: 0,
-            stereo_separation: Some(128),
-        },
-    );
+    let mut config = openmodplug::RenderConfig::default();
+    config.sample_rate = 48_000.0;
+    config.interpolation = openmodplug::InterpolationMode::Linear;
+    config.ramp_frames = 0;
+    config.stereo_separation = Some(128);
+    let mut player = openmodplug::Player::new(module, config);
     let mut out = Vec::new();
     let mut buf = vec![0.0f32; 4096 * 2];
     let limit = 48_000 * 2 * 30;

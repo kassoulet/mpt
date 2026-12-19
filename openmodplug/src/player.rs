@@ -535,12 +535,19 @@ fn sample_finetune_nibble(sample: &openmodplug_core::Sample) -> u8 {
     (((sample.finetune as i32) / 16) & 0x0F) as u8
 }
 
+/// Output settings for a [`Player`].
+///
+/// The struct is `#[non_exhaustive]`: start from [`RenderConfig::default`] and
+/// change the fields you need.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct RenderConfig {
+    /// Output sample rate in Hz. Defaults to 48000.
     pub sample_rate: f64,
+    /// Resampling interpolation. Defaults to [`InterpolationMode::WindowedSinc8`].
     pub interpolation: InterpolationMode,
     /// Micro-fade length in output frames for note starts, cuts and abrupt
-    /// volume/pan jumps. 0 disables ramping.
+    /// volume/pan jumps. 0 disables ramping. Defaults to 32.
     pub ramp_frames: u32,
     /// 0 = mono, 128 = full stereo. `None` keeps the module's
     /// `panning_separation`.
@@ -558,10 +565,14 @@ impl Default for RenderConfig {
     }
 }
 
+/// Current playback position, as returned by [`Player::position`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
+    /// Index into the module's order list.
     pub order: usize,
+    /// Row within the current pattern.
     pub row: u16,
+    /// Tick within the current row.
     pub tick: u16,
 }
 
@@ -1267,6 +1278,7 @@ fn xm_setup_filter(c: &mut Channel, rate: f64, reset: bool) {
     }
 }
 
+/// Plays a parsed [`Module`] and renders it to interleaved stereo `f32` audio.
 pub struct Player {
     module: Module,
     config: RenderConfig,
@@ -1311,7 +1323,13 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(module: Module, config: RenderConfig) -> Self {
+    /// Creates a player positioned at the start of the song.
+    pub fn new(mut module: Module, config: RenderConfig) -> Self {
+        for instrument in &mut module.instruments {
+            instrument.volume_envelope.sanitize();
+            instrument.panning_envelope.sanitize();
+            instrument.pitch_envelope.sanitize();
+        }
         let one_shot = module.quirks.mod_one_shot_loops;
         let mut bank: Vec<SampleFrames> = module
             .samples
@@ -1444,14 +1462,17 @@ impl Player {
         player
     }
 
+    /// Returns the module being played.
     pub fn module(&self) -> &Module {
         &self.module
     }
 
+    /// Returns the render configuration this player was created with.
     pub fn config(&self) -> RenderConfig {
         self.config
     }
 
+    /// Returns the current order, row and tick.
     pub fn position(&self) -> Position {
         Position {
             order: self.order,
@@ -1460,6 +1481,9 @@ impl Player {
         }
     }
 
+    /// Returns `true` once the song has ended and its fade-out has been
+    /// rendered, or if the module has no playable pattern. [`Player::render`]
+    /// then only writes silence.
     pub fn is_finished(&self) -> bool {
         self.finished
     }
