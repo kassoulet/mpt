@@ -4,10 +4,14 @@ use std::{
     io::BufWriter,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        OnceLock,
+    },
 };
 
 use opus_pure::{Application, OggOpusWriter, OpusEncoder, OpusHead, MAX_PACKET_BYTES};
+use xtask::cache::{Cache, CacheEntry};
 use xtask::report::check_report as verify_report;
 use xtask::Report;
 
@@ -102,6 +106,14 @@ fn main() -> ExitCode {
         None => None,
     };
 
+    let cache = match Cache::open(xtask::cache::default_cache_dir(), reference_version, sinc) {
+        Ok(cache) => Some(cache),
+        Err(err) => {
+            eprintln!("warning: parity cache disabled: {err}");
+            None
+        }
+    };
+
     let mut failures = 0;
     let mut reports: Vec<(Report, &'static str)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
@@ -109,24 +121,15 @@ fn main() -> ExitCode {
         "{:<28} {:>8} {:>8} {:>6} {:>6} {:>7} {:>7} {:>6} {:>6} {:>4}  verdict",
         "module", "ours", "ref", "corr", "nrmse", "gain", "bal", "wcorr", "wnrm", "lag"
     );
-    for path in &paths {
+    let results = run_songs(&paths, sinc, audio_dir.as_deref(), cache.as_ref());
+    for (path, result) in paths.iter().zip(results) {
         let name = path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        match xtask::compare_with_renders(path, sinc) {
-            Ok(xtask::Comparison {
-                report,
-                ours,
-                reference,
-            }) => {
-                if let Some(dir) = &audio_dir {
-                    if let Err(err) = write_render_audio(dir, &report.name, &ours, &reference) {
-                        eprintln!("cannot write audio for {}: {err}", report.name);
-                        return ExitCode::FAILURE;
-                    }
-                }
+        match result {
+            Ok(SongOutcome::Compared { report, section }) => {
                 if !report.passed() {
                     failures += 1;
                 }
@@ -144,11 +147,15 @@ fn main() -> ExitCode {
                     report.waveform_lag,
                     if report.passed() { "ok" } else { "FAIL" }
                 );
-                reports.push((report, source_section(path)));
+                reports.push((report, section));
             }
-            Err(err) => {
-                println!("{:<28} {err}", name);
-                skipped.push(format!("{name}: {err}"));
+            Ok(SongOutcome::Skipped(message)) => {
+                println!("{:<28} {message}", name);
+                skipped.push(format!("{name}: {message}"));
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                return ExitCode::FAILURE;
             }
         }
     }
@@ -182,6 +189,134 @@ fn main() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+enum SongOutcome {
+    Compared {
+        report: Report,
+        section: &'static str,
+    },
+    Skipped(String),
+}
+
+fn run_songs(
+    paths: &[PathBuf],
+    sinc: bool,
+    audio_dir: Option<&Path>,
+    cache: Option<&Cache>,
+) -> Vec<Result<SongOutcome, String>> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let next = AtomicUsize::new(0);
+    let worker_count = std::thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .min(paths.len());
+    let chunks = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let next = &next;
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= paths.len() {
+                        break;
+                    }
+                    local.push((index, process_song(&paths[index], sinc, audio_dir, cache)));
+                }
+                local
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("parity worker panicked"))
+            .collect::<Vec<_>>()
+    });
+    let mut results: Vec<Option<Result<SongOutcome, String>>> = Vec::with_capacity(paths.len());
+    results.resize_with(paths.len(), || None);
+    for chunk in chunks {
+        for (index, result) in chunk {
+            results[index] = Some(result);
+        }
+    }
+    results
+        .into_iter()
+        .map(|result| result.expect("missing parity result"))
+        .collect()
+}
+
+fn process_song(
+    path: &Path,
+    sinc: bool,
+    audio_dir: Option<&Path>,
+    cache: Option<&Cache>,
+) -> Result<SongOutcome, String> {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let cache_key = cache.and_then(|cache| cache.key(path));
+    if let (Some(cache), Some(key)) = (cache, cache_key.as_deref()) {
+        if let Some(entry) = cache.load(key, &name) {
+            match entry {
+                CacheEntry::Skipped(message) => return Ok(SongOutcome::Skipped(message)),
+                CacheEntry::Report(report) => {
+                    if audio_ready(audio_dir, &report.name, key) {
+                        return Ok(SongOutcome::Compared {
+                            report,
+                            section: source_section(path),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    match xtask::compare_with_renders(path, sinc) {
+        Ok(xtask::Comparison {
+            report,
+            ours,
+            reference,
+        }) => {
+            if let Some(dir) = audio_dir {
+                if let Err(err) =
+                    write_render_audio(dir, &report.name, &ours, &reference, cache_key.as_deref())
+                {
+                    return Err(format!("cannot write audio for {}: {err}", report.name));
+                }
+            }
+            if let (Some(cache), Some(key)) = (cache, cache_key.as_deref()) {
+                let _ = cache.store(key, &name, &CacheEntry::Report(report.clone()));
+            }
+            Ok(SongOutcome::Compared {
+                report,
+                section: source_section(path),
+            })
+        }
+        Err(err) => {
+            let message = err.to_string();
+            // Module errors are stable, but an I/O failure may be temporary.
+            if !matches!(err, xtask::CompareError::Io(_)) {
+                if let (Some(cache), Some(key)) = (cache, cache_key.as_deref()) {
+                    let _ = cache.store(key, &name, &CacheEntry::Skipped(message.clone()));
+                }
+            }
+            Ok(SongOutcome::Skipped(message))
+        }
+    }
+}
+
+fn audio_ready(audio_dir: Option<&Path>, name: &str, key: &str) -> bool {
+    let Some(dir) = audio_dir else {
+        return true;
+    };
+    let stamp = dir.join(audio_stamp_filename(name));
+    fs::read_to_string(stamp).is_ok_and(|text| text == key)
+        && ["ours", "libopenmpt"].into_iter().all(|side| {
+            fs::metadata(dir.join(audio_filename(name, side)))
+                .is_ok_and(|metadata| metadata.len() > 0)
+        })
 }
 
 fn escape(text: &str) -> String {
@@ -257,9 +392,8 @@ fn source_section(path: &Path) -> &'static str {
     extension_section(&path)
 }
 
-fn audio_filename(name: &str, side: &str) -> String {
-    let base: String = name
-        .chars()
+fn audio_base(name: &str) -> String {
+    name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
                 c
@@ -267,8 +401,16 @@ fn audio_filename(name: &str, side: &str) -> String {
                 '_'
             }
         })
-        .collect();
-    format!("{base}-{side}.opus")
+        .collect()
+}
+
+fn audio_filename(name: &str, side: &str) -> String {
+    format!("{}-{side}.opus", audio_base(name))
+}
+
+/// Sidecar file that ties the audio pair to the cached report's cache key.
+fn audio_stamp_filename(name: &str) -> String {
+    format!("{}.key", audio_base(name))
 }
 
 fn write_render_audio(
@@ -276,9 +418,18 @@ fn write_render_audio(
     name: &str,
     ours: &[f32],
     reference: &[f32],
+    key: Option<&str>,
 ) -> std::io::Result<()> {
     write_opus(&dir.join(audio_filename(name, "ours")), ours)?;
-    write_opus(&dir.join(audio_filename(name, "libopenmpt")), reference)
+    write_opus(&dir.join(audio_filename(name, "libopenmpt")), reference)?;
+    let stamp = dir.join(audio_stamp_filename(name));
+    match key {
+        Some(key) => fs::write(stamp, key),
+        None => {
+            let _ = fs::remove_file(stamp);
+            Ok(())
+        }
+    }
 }
 
 /// Short silence tail kept after the last audible sample in report audio.

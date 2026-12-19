@@ -43,6 +43,11 @@ still fails.
 cargo run -p xtask --release -- --html target/report/index.html
 ```
 
+`xtask` renders modules in parallel and caches each unchanged result under
+`target/parity-cache`, keyed by the module, render settings, libopenmpt
+version and workspace source files. With `--html`, a cached report is reused
+only when its audio files are present and match the cache key.
+
 The HTML report writes both renders of each module as Ogg Opus files in an
 `audio/` folder beside the page for playback and download. Trailing silence is
 trimmed from each render before Opus encoding, so the full report stays below

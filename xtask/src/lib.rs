@@ -10,9 +10,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        OnceLock,
+    },
 };
 
+pub mod cache;
 pub mod report;
 
 use openmodplug::{InterpolationMode, Player, RenderConfig};
@@ -598,11 +602,13 @@ fn statistical_parity(ours: &Statistics, first: &Statistics, second: &Statistics
 /// Renders with libopenmpt, matching our rate, filter length, stereo
 /// separation and (disabled) ramping.
 fn render_reference(path: &Path, sinc: bool) -> Result<Vec<f32>, CompareError> {
+    static NEXT_RENDER: AtomicU64 = AtomicU64::new(0);
     let binary = reference_binary()
         .ok_or_else(|| CompareError::NoReference(String::from("libopenmpt helper unavailable")))?;
     let out = std::env::temp_dir().join(format!(
-        "openmodplug-ref-{}-{}.raw",
+        "openmodplug-ref-{}-{}-{}.raw",
         std::process::id(),
+        NEXT_RENDER.fetch_add(1, Ordering::Relaxed),
         path.file_stem().unwrap_or_default().to_string_lossy()
     ));
     let output = Command::new(binary)
