@@ -2,9 +2,9 @@
 //! audio tool can play it without extra Rust dependencies:
 //!
 //! ```text
-//! cargo run --release -p openmodplug --example pipe -- song.xm | aplay -f FLOAT_LE -c 2 -r 48000
-//! cargo run --release -p openmodplug --example pipe -- song.xm | pw-play --format f32 --channels 2 --rate 48000 -
-//! cargo run --release -p openmodplug --example pipe -- song.xm | ffplay -f f32le -ch_layout stereo -ar 48000 -nodisp -autoexit -
+//! cargo run --release -p mpt --example pipe -- song.xm | aplay -f FLOAT_LE -c 2 -r 48000
+//! cargo run --release -p mpt --example pipe -- song.xm | pw-play --format f32 --channels 2 --rate 48000 -
+//! cargo run --release -p mpt --example pipe -- song.xm | ffplay -f f32le -ch_layout stereo -ar 48000 -nodisp -autoexit -
 //! ```
 //!
 //! The current order and row are printed on stderr.
@@ -12,7 +12,7 @@
 use std::error::Error;
 use std::io::{ErrorKind, Write};
 
-use openmodplug::{Player, RenderConfig};
+use mpt::{Player, RenderConfig};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let Some(input) = std::env::args().nth(1) else {
@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         std::process::exit(2);
     };
 
-    let module = openmodplug_formats::parse_module(&std::fs::read(&input)?)?;
+    let module = mpt::formats::parse_module(&std::fs::read(&input)?)?;
     let mut player = Player::new(module, RenderConfig::default());
     let mut stdout = std::io::stdout().lock();
 

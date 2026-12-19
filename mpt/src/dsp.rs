@@ -4,12 +4,6 @@
 //! state, so the sequencer decides how loop points and sample ends behave
 //! through the [`SampleSource`] implementation it passes in.
 
-#![cfg_attr(not(test), no_std)]
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-
-extern crate alloc;
-
 use alloc::vec::Vec;
 use core::f64::consts::PI;
 

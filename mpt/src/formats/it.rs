@@ -1,14 +1,14 @@
 //! Impulse Tracker IT module parser.
 
-use alloc::{string::String, vec, vec::Vec};
-use openmodplug_core::{
+use crate::module::{
     effect as fx, volume as vol, Cell, ChannelSetting, DuplicateCheckAction, DuplicateCheckType,
     EffectCommand, Envelope, EnvelopeNode, Instrument, InstrumentFilterMode, LoopMode, Module,
     ModuleFormat, NewNoteAction, Note, OrderEntry, Pattern, PlaybackQuirks, Sample, SampleData,
     SampleLoop, VolumeCommand,
 };
+use alloc::{string::String, vec, vec::Vec};
 
-use crate::{read_u16_le, read_u32_le, text, FormatError};
+use super::{read_u16_le, read_u32_le, text, FormatError};
 
 const MAX_PATTERNS: usize = 200;
 const MAX_PATTERN_ROWS: usize = 1024;
@@ -281,7 +281,7 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
     let channels_u16 = channels as u16;
 
     // Patterns.
-    let mut budget = crate::CellBudget::new();
+    let mut budget = super::CellBudget::new();
     let mut patterns = Vec::with_capacity(num_pats);
     for &pat in &pat_pos {
         let (rows, cells) = parse_pattern(data, pat, channels);
@@ -686,7 +686,7 @@ fn parse_sample(data: &[u8], h: &[u8], cwtv: u16) -> (Sample, usize) {
     // Compressed IT samples can expand to at most 8 frames per byte (1-bit
     // blocks); all other encodings to at most 2 (ADPCM nibbles).
     let frames_per_byte = if flags & 0x08 != 0 { 8 } else { 2 };
-    let length = crate::bounded_sample_frames(
+    let length = super::bounded_sample_frames(
         length,
         data.len()
             .saturating_sub(ptr)
@@ -697,7 +697,7 @@ fn parse_sample(data: &[u8], h: &[u8], cwtv: u16) -> (Sample, usize) {
     let vib_sweep = h.get(78).copied().unwrap_or(0);
     let vib_type = h.get(79).copied().unwrap_or(0);
     const IT_VIB_TO_XM: [u8; 8] = [0, 3, 1, 4, 2, 0, 0, 0];
-    let auto_vibrato = openmodplug_core::AutoVibrato {
+    let auto_vibrato = crate::module::AutoVibrato {
         waveform: IT_VIB_TO_XM[(vib_type & 7) as usize],
         sweep: vib_sweep,
         depth: vib_depth,

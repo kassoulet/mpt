@@ -1,6 +1,6 @@
 # Security policy
 
-openmodplug parses module files that often come from untrusted sources. A
+mpt parses module files that often come from untrusted sources. A
 file that makes the parser or player panic, hang, or allocate far more
 memory than its size justifies is a security bug.
 

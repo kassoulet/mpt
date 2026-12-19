@@ -1,11 +1,11 @@
-use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::vec::Vec;
-use openmodplug_core::{
+use crate::dsp::{gain_units, interpolate, InterpolationMode, SincTable};
+use crate::module::{
     effect as fx, volume as vol, Cell, ChannelSetting, DuplicateCheckAction, DuplicateCheckType,
     Instrument, InstrumentFilterMode, Module, ModuleFormat, NewNoteAction, Note, OrderEntry,
     VolumeCommand,
 };
-use openmodplug_dsp::{gain_units, interpolate, InterpolationMode, SincTable};
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec::Vec;
 
 use crate::opl::Opl;
 use crate::voice::{pan_gains, Reader, SampleFrames, Voice, VoiceEvent};
@@ -65,7 +65,7 @@ const XM_PERIOD_TABLE: [u16; 104] = [
 const XM_RETRIG_TABLE1: [i8; 16] = [0, 0, 0, 0, 0, 0, 10, 8, 0, 0, 0, 0, 0, 0, 24, 32];
 const XM_RETRIG_TABLE2: [i8; 16] = [0, -1, -2, -4, -8, -16, 0, 0, 0, 1, 2, 4, 8, 16, 0, 0];
 
-fn env_value(env: &openmodplug_core::Envelope, position: i32, range_out: i32) -> i32 {
+fn env_value(env: &crate::module::Envelope, position: i32, range_out: i32) -> i32 {
     let nodes = &env.nodes;
     if nodes.is_empty() {
         return 0;
@@ -531,7 +531,7 @@ fn pt_period_limits(finetune: u8) -> (f64, f64) {
     (low, high)
 }
 
-fn sample_finetune_nibble(sample: &openmodplug_core::Sample) -> u8 {
+fn sample_finetune_nibble(sample: &crate::module::Sample) -> u8 {
     (((sample.finetune as i32) / 16) & 0x0F) as u8
 }
 
@@ -1130,7 +1130,7 @@ fn it_apply_auto_vibrato(
     period: &mut u32,
     state_pos: &mut u32,
     state_depth: &mut i32,
-    vib: openmodplug_core::AutoVibrato,
+    vib: crate::module::AutoVibrato,
     use_freq: bool,
     rng: &mut u32,
 ) -> i32 {
@@ -1354,7 +1354,7 @@ impl Player {
                 meta.stereo = false;
                 meta.loop_start = 0;
                 meta.loop_end = 4;
-                meta.loop_mode = Some(openmodplug_core::LoopMode::Forward);
+                meta.loop_mode = Some(crate::module::LoopMode::Forward);
             }
         }
 
@@ -6842,7 +6842,7 @@ impl Player {
         channel.it_env_pan = -1;
         channel.it_pitch_env_val = 0;
         channel.it_filter_env_mod = 256;
-        let step = |env: &openmodplug_core::Envelope, pos: &mut i32| -> (Option<i32>, bool) {
+        let step = |env: &crate::module::Envelope, pos: &mut i32| -> (Option<i32>, bool) {
             if !env.enabled || env.nodes.is_empty() {
                 return (None, false);
             }
@@ -7140,7 +7140,7 @@ impl Player {
                 .map(|s| s.auto_vibrato)
                 .unwrap_or_default()
         } else {
-            openmodplug_core::AutoVibrato::default()
+            crate::module::AutoVibrato::default()
         };
         let channel = &mut self.channels[ch];
         if !channel.voice.active {
@@ -7722,11 +7722,11 @@ fn apply_voice_gains(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
-    use openmodplug_core::{
+    use crate::module::{
         EffectCommand, Envelope, EnvelopeNode, Instrument, LoopMode, NewNoteAction, Pattern,
         Sample, SampleData, SampleLoop,
     };
+    use alloc::vec;
 
     fn config(interpolation: InterpolationMode) -> RenderConfig {
         RenderConfig {
@@ -8141,7 +8141,7 @@ mod tests {
 
     #[test]
     fn it_sample_auto_vibrato_sweeps_in() {
-        let vib = openmodplug_core::AutoVibrato {
+        let vib = crate::module::AutoVibrato {
             waveform: 0,
             sweep: 109,
             depth: 5,
@@ -8179,7 +8179,7 @@ mod tests {
         assert_eq!(it_vibrato_delta(2, 0, &mut rng), 64);
         assert_eq!(it_vibrato_delta(2, 128, &mut rng), 0);
 
-        let vib = openmodplug_core::AutoVibrato {
+        let vib = crate::module::AutoVibrato {
             waveform: 4,
             sweep: 0,
             depth: 5,

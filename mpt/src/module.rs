@@ -1,14 +1,9 @@
-//! Owned, inspectable module AST for MOD / S3M / XM / IT.
+//! Owned, inspectable module AST for MOD / S3M / XM / IT / MPTM.
 //!
-//! The crate is `no_std` (it only needs `alloc`). Nothing here interprets
-//! playback: `EffectCommand` and `VolumeCommand` are raw `(op, param)` pairs
+//! [`formats`](crate::formats) builds these types from files, and
+//! [`Player`](crate::Player) plays them; you can also build or edit a
+//! [`Module`] by hand. Nothing here interprets playback: `EffectCommand` and `VolumeCommand` are raw `(op, param)` pairs
 //! whose canonical opcodes are documented in [`effect`] and [`volume`].
-
-#![cfg_attr(not(test), no_std)]
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-
-extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 

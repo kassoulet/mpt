@@ -108,13 +108,7 @@ fn source_fingerprint() -> &'static str {
     FINGERPRINT.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = Vec::new();
-        for dir in [
-            "openmodplug",
-            "openmodplug-core",
-            "openmodplug-dsp",
-            "openmodplug-formats",
-            "xtask",
-        ] {
+        for dir in ["mpt", "xtask"] {
             collect_files(&root.join(dir), &mut files);
         }
         files.push(root.join("Cargo.toml"));
@@ -326,8 +320,7 @@ mod tests {
 
     #[test]
     fn cache_key_changes_with_module_bytes() {
-        let dir =
-            std::env::temp_dir().join(format!("openmodplug-cache-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mpt-cache-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let first = dir.join("song.it");

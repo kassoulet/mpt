@@ -1,12 +1,12 @@
-openmodplug
-Copyright (c) the openmodplug contributors.
+mpt
+Copyright (c) the mpt contributors.
 Licensed under either of the Apache License, Version 2.0 (LICENSE-APACHE)
 or the MIT license (LICENSE-MIT), at your option.
 
 This project contains code and data derived from OpenMPT / libopenmpt
 (https://openmpt.org/), in particular:
 
-- openmodplug/src/opl.rs, ported from libopenmpt's soundlib/OPL.cpp and
+- mpt/src/opl.rs, ported from libopenmpt's soundlib/OPL.cpp and
   from the Opal OPL3 emulator in soundlib/opal.h (Opal is by Reality and is
   distributed with OpenMPT under its own terms, stated in that file);
 - lookup tables (period, vibrato and random waveform tables, note/period

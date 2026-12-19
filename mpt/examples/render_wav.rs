@@ -1,7 +1,7 @@
 //! Renders a tracker module to a 16-bit stereo WAV file.
 //!
 //! ```text
-//! cargo run --release -p openmodplug --example render_wav -- song.it song.wav
+//! cargo run --release -p mpt --example render_wav -- song.it song.wav
 //! ```
 //!
 //! Rendering stops when the song ends or loops, or after ten minutes.
@@ -10,7 +10,7 @@ use std::error::Error;
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 
-use openmodplug::{Player, RenderConfig};
+use mpt::{Player, RenderConfig};
 
 const MAX_SECONDS: u32 = 600;
 
@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         std::process::exit(2);
     };
 
-    let module = openmodplug_formats::parse_module(&std::fs::read(&input)?)?;
+    let module = mpt::formats::parse_module(&std::fs::read(&input)?)?;
     let config = RenderConfig::default();
     let sample_rate = config.sample_rate as u32;
     let mut player = Player::new(module, config);

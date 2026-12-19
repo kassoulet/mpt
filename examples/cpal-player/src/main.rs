@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
-use openmodplug::{Player, RenderConfig};
+use mpt::{Player, RenderConfig};
 
 /// What the audio callback shares with the main thread.
 #[derive(Default)]
@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         eprintln!("usage: cpal-player <module>");
         std::process::exit(2);
     };
-    let module = openmodplug_formats::parse_module(&std::fs::read(&input)?)?;
+    let module = mpt::formats::parse_module(&std::fs::read(&input)?)?;
     let title = module.title.trim().to_string();
 
     let device = cpal::default_host()

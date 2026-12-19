@@ -1,19 +1,19 @@
 //! Prints what a tracker module contains, without playing it.
 //!
 //! ```text
-//! cargo run -p openmodplug --example info -- song.s3m
+//! cargo run -p mpt --example info -- song.s3m
 //! ```
 
 use std::error::Error;
 
-use openmodplug::core_types::{OrderEntry, SampleData};
+use mpt::module::{OrderEntry, SampleData};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let Some(input) = std::env::args().nth(1) else {
         eprintln!("usage: info <module>");
         std::process::exit(2);
     };
-    let module = openmodplug_formats::parse_module(&std::fs::read(&input)?)?;
+    let module = mpt::formats::parse_module(&std::fs::read(&input)?)?;
 
     let orders = module
         .orders

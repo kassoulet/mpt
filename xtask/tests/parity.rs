@@ -2,7 +2,7 @@
 //!
 //! Skipped (with a printed note) when libopenmpt is not installed. The linear
 //! kernel keeps the suite fast in debug builds; set
-//! `OPENMODPLUG_PARITY_SINC=1` to exercise the 8-tap windowed sinc.
+//! `MPT_PARITY_SINC=1` to exercise the 8-tap windowed sinc.
 
 use std::path::Path;
 
@@ -20,7 +20,7 @@ fn renders_match_libopenmpt() {
         "parity reference: libopenmpt {reference_version} (recorded {})",
         xtask::LIBOPENMPT_VERSION
     );
-    let sinc = std::env::var("OPENMODPLUG_PARITY_SINC").is_ok_and(|v| v == "1");
+    let sinc = std::env::var("MPT_PARITY_SINC").is_ok_and(|v| v == "1");
 
     let corpus = xtask::parity_corpus();
     assert!(!corpus.is_empty(), "testdata/modules has no module files");
@@ -34,7 +34,7 @@ fn renders_match_libopenmpt() {
             Ok(report) => report,
             Err(xtask::CompareError::Parse(err))
                 if name == "ice21_ambiguous.xm"
-                    && err == openmodplug_formats::FormatError::Unsupported =>
+                    && err == mpt::formats::FormatError::Unsupported =>
             {
                 skipped.push(format!("{name}: parse: {err:?}"));
                 continue;
@@ -88,10 +88,9 @@ fn every_corpus_module_parses() {
     for path in corpus {
         let data = std::fs::read(&path).expect("read module");
         let name = file_name(&path);
-        if let Err(err) = openmodplug_formats::parse_module(&data) {
+        if let Err(err) = mpt::formats::parse_module(&data) {
             // This XM has no valid XM signature; libopenmpt rejects it too.
-            if name == "ice21_ambiguous.xm" && err == openmodplug_formats::FormatError::Unsupported
-            {
+            if name == "ice21_ambiguous.xm" && err == mpt::formats::FormatError::Unsupported {
                 continue;
             }
             panic!("{name}: {err:?}");
@@ -109,7 +108,7 @@ fn packed_ice_modules_are_rejected() {
         let path = entry.expect("entry").path();
         let data = std::fs::read(&path).expect("read file");
         assert!(
-            openmodplug_formats::parse_mod(&data).is_err(),
+            mpt::formats::parse_mod(&data).is_err(),
             "{} should not parse as a MOD",
             file_name(&path)
         );

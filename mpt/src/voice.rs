@@ -1,8 +1,8 @@
 //! Per-voice sample playback state: loop-aware reads, pitch stepping, ramps.
 
+use crate::dsp::{Ramp, SampleSource};
+use crate::module::{LoopMode, Sample, SampleData};
 use alloc::vec::Vec;
-use openmodplug_core::{LoopMode, Sample, SampleData};
-use openmodplug_dsp::{Ramp, SampleSource};
 
 /// Render-ready mirror of a [`Sample`]: `f32` frames plus the tuning and loop
 /// data a voice needs, so mixing never touches the module AST.

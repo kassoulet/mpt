@@ -1,6 +1,6 @@
-# openmodplug
+# mpt
 
-A tracker music player engine in pure Rust. It plays ProTracker MOD,
+A tracker music player engine in pure Rust. It parses and plays ProTracker MOD,
 Scream Tracker 3 S3M, FastTracker 2 XM, Impulse Tracker IT and OpenMPT MPTM
 modules with a tick-accurate sequencer and a windowed-sinc resampler, and is
 tested sample by sample against libopenmpt.
@@ -10,10 +10,10 @@ tested sample by sample against libopenmpt.
 - Renders interleaved stereo `f32` at any sample rate
 
 ```rust,no_run
-use openmodplug::{Player, RenderConfig};
+use mpt::{Player, RenderConfig};
 
 let data = std::fs::read("song.it")?;
-let module = openmodplug_formats::parse_module(&data)?;
+let module = mpt::parse_module(&data)?;
 let mut player = Player::new(module, RenderConfig::default());
 let mut buffer = vec![0.0f32; 4096 * 2];
 while !player.is_finished() {
@@ -23,31 +23,26 @@ while !player.is_finished() {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Modules are loaded with [`openmodplug-formats`](https://crates.io/crates/openmodplug-formats).
+The parsers in `mpt::formats` are meant for untrusted input: they return an
+error instead of panicking on malformed data, and a header cannot make them
+allocate much more memory than the file could fill. `mpt::module` holds the
+parsed data (patterns, samples, instruments, orders), which you can also
+inspect or build by hand.
 
 ## Examples
 
 ```text
-cargo run --release -p openmodplug --example render_wav -- song.xm song.wav
-cargo run --release -p openmodplug --example pipe -- song.xm | aplay -f FLOAT_LE -c 2 -r 48000
-cargo run -p openmodplug --example info -- song.xm
+cargo run --release -p mpt --example render_wav -- song.xm song.wav
+cargo run --release -p mpt --example pipe -- song.xm | aplay -f FLOAT_LE -c 2 -r 48000
+cargo run -p mpt --example info -- song.xm
 ```
 
 The repository also has a live player using cpal in `examples/cpal-player`.
 
-## Crates
-
-| Crate | Contents |
-| --- | --- |
-| `openmodplug-core` | Module AST: patterns, samples, instruments, orders |
-| `openmodplug-formats` | MOD, S3M, XM, IT and MPTM parsers |
-| `openmodplug-dsp` | Interpolation kernels and click-free ramps |
-| `openmodplug` | Mixer, voices and the `Player` |
-
 See the [repository](https://github.com/kassoulet/openmodplug) for the
 libopenmpt parity report and what is not implemented yet.
 
-openmodplug is not affiliated with ModPlug, OpenMPT or libmodplug.
+mpt is not affiliated with ModPlug, OpenMPT or libmodplug.
 
 ## License
 

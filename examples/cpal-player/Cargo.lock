@@ -115,8 +115,7 @@ name = "cpal-player"
 version = "0.0.0"
 dependencies = [
  "cpal",
- "openmodplug",
- "openmodplug-formats",
+ "mpt",
 ]
 
 [[package]]
@@ -280,6 +279,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "mpt"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -438,34 +444,6 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-core-foundation",
-]
-
-[[package]]
-name = "openmodplug"
-version = "0.1.0"
-dependencies = [
- "libm",
- "openmodplug-core",
- "openmodplug-dsp",
-]
-
-[[package]]
-name = "openmodplug-core"
-version = "0.1.0"
-
-[[package]]
-name = "openmodplug-dsp"
-version = "0.1.0"
-dependencies = [
- "libm",
-]
-
-[[package]]
-name = "openmodplug-formats"
-version = "0.1.0"
-dependencies = [
- "libm",
- "openmodplug-core",
 ]
 
 [[package]]

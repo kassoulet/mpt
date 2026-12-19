@@ -1,11 +1,11 @@
-use alloc::string::String;
-use alloc::{vec, vec::Vec};
-use openmodplug_core::{
+use crate::module::{
     effect, volume, Cell, ChannelSetting, EffectCommand, LoopMode, Module, ModuleFormat, Note,
     OrderEntry, Pattern, PlaybackQuirks, Sample, SampleData, SampleLoop, VolumeCommand,
 };
+use alloc::string::String;
+use alloc::{vec, vec::Vec};
 
-use crate::{
+use super::{
     bounded_sample_frames, copy_as_slice, read_u16_le, read_u32_le, text, CellBudget, FormatError,
 };
 use FormatError::TooShort;
@@ -27,7 +27,7 @@ const TRK_ST3_20: u16 = 0x1320;
 const TRK_GRAOUMF_TRACKER: u16 = 0x5447;
 
 // S3M/IT extension effects that do not map onto the MOD/XM opcodes in
-// `openmodplug_core::effect`. They are kept here with explicit values until
+// `crate::module::effect`. They are kept here with explicit values until
 // they are promoted to shared canonical opcodes.
 const FX_FINE_VIBRATO: u8 = 0x16;
 const FX_PANNING_SLIDE: u8 = 0x17;

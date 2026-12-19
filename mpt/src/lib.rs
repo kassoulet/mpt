@@ -1,4 +1,13 @@
-//! Tick-accurate sequencer and mixer.
+//! Tracker module parsing and tick-accurate playback.
+//!
+//! - [`formats`] parses MOD, S3M, XM, IT and MPTM files into a [`Module`].
+//! - [`module`] holds that data model, which you can also inspect or build
+//!   by hand.
+//! - [`Player`] renders a [`Module`] to interleaved stereo `f32` frames.
+//!
+//! The crate is `no_std` (it needs `alloc`) and forbids `unsafe` code.
+//!
+//! # Playback
 //!
 //! The player advances one *tick* at a time. Row events (notes, instrument
 //! changes, tick-0 effects) are handled when a row's tick 0 begins; per-tick
@@ -20,10 +29,10 @@
 //! # Example
 //!
 //! ```no_run
-//! use openmodplug::{Player, RenderConfig};
+//! use mpt::{Player, RenderConfig};
 //!
 //! let data = std::fs::read("song.xm")?;
-//! let module = openmodplug_formats::parse_module(&data)?;
+//! let module = mpt::parse_module(&data)?;
 //! let mut player = Player::new(module, RenderConfig::default());
 //! let mut buffer = vec![0.0f32; 4096 * 2];
 //! while !player.is_finished() {
@@ -38,12 +47,16 @@
 
 extern crate alloc;
 
+mod dsp;
+pub mod formats;
+pub mod module;
 mod opl;
 mod player;
 mod voice;
 
-pub use openmodplug_core as core_types;
-pub use openmodplug_dsp::{InterpolationMode, SincTable};
+pub use dsp::InterpolationMode;
+pub use formats::{parse_module, FormatError};
+pub use module::{Module, ModuleFormat};
 pub use player::{Player, Position, RenderConfig};
 
 /// Compiles and runs the README examples as doctests.

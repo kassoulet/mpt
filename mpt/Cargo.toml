@@ -1,5 +1,5 @@
 [package]
-name = "openmodplug-formats"
+name = "mpt"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,7 @@ repository.workspace = true
 keywords.workspace = true
 categories = ["multimedia::audio", "no-std", "parser-implementations"]
 readme = "README.md"
-description = "Binary format parsers for openmodplug"
+description = "no_std tracker module (MOD, S3M, XM, IT, MPTM) parser and tick-accurate player"
 
 [dependencies]
-openmodplug-core.workspace = true
-
-[dev-dependencies]
 libm.workspace = true

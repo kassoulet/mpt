@@ -19,7 +19,7 @@ use std::{
 pub mod cache;
 pub mod report;
 
-use openmodplug::{InterpolationMode, Player, RenderConfig};
+use mpt::{InterpolationMode, Player, RenderConfig};
 
 pub const SAMPLE_RATE: f64 = 48_000.0;
 /// Exact libopenmpt version used to record the parity results and pinned in
@@ -120,7 +120,7 @@ impl Report {
 #[derive(Debug)]
 pub enum CompareError {
     Io(std::io::Error),
-    Parse(openmodplug_formats::FormatError),
+    Parse(mpt::formats::FormatError),
     NoReference(String),
     EmptyReference,
     SilentReference,
@@ -199,7 +199,7 @@ fn reference_binary() -> Option<&'static Path> {
         let flags = String::from_utf8(pkg.stdout).ok()?;
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("reference.c");
         let binary = std::env::temp_dir().join(format!(
-            "openmodplug-reference-{}-{}",
+            "mpt-reference-{}-{}",
             std::process::id(),
             flags.len()
         ));
@@ -270,7 +270,7 @@ pub fn compare(path: &Path, sinc: bool) -> Result<Report, CompareError> {
 /// Like [`compare`], but also returns the rendered audio for both players.
 pub fn compare_with_renders(path: &Path, sinc: bool) -> Result<Comparison, CompareError> {
     let data = fs::read(path)?;
-    let module = openmodplug_formats::parse_module(&data).map_err(CompareError::Parse)?;
+    let module = mpt::formats::parse_module(&data).map_err(CompareError::Parse)?;
 
     let reference = render_reference(path, sinc)?;
     if reference.is_empty() {
@@ -605,7 +605,7 @@ fn render_reference(path: &Path, sinc: bool) -> Result<Vec<f32>, CompareError> {
     let binary = reference_binary()
         .ok_or_else(|| CompareError::NoReference(String::from("libopenmpt helper unavailable")))?;
     let out = std::env::temp_dir().join(format!(
-        "openmodplug-ref-{}-{}-{}.raw",
+        "mpt-ref-{}-{}-{}.raw",
         std::process::id(),
         NEXT_RENDER.fetch_add(1, Ordering::Relaxed),
         path.file_stem().unwrap_or_default().to_string_lossy()

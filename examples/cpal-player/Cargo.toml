@@ -4,13 +4,12 @@ version = "0.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Live audio playback example for openmodplug, using cpal"
+description = "Live audio playback example for mpt, using cpal"
 
 # Kept out of the main workspace: cpal needs the ALSA development headers on
-# Linux, which the library crates do not.
+# Linux, which the library does not.
 [workspace]
 
 [dependencies]
-openmodplug = { path = "../../openmodplug" }
-openmodplug-formats = { path = "../../openmodplug-formats" }
+mpt = { path = "../../mpt" }
 cpal = "0.18"

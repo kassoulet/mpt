@@ -1,20 +1,18 @@
-# openmodplug
+# mpt
 
-A tracker music player engine in pure Rust: `#![forbid(unsafe_code)]`,
-`no_std`-compatible library crates, a tick-accurate sequencer and a
+A tracker music player engine in pure Rust: a `#![forbid(unsafe_code)]`,
+`no_std`-compatible library crate with a tick-accurate sequencer and a
 windowed-sinc resampler.
 
 ```
-openmodplug-core      module AST (patterns, samples, effects, orders)
-openmodplug-formats   parsers for ProTracker MOD, S3M, XM and Impulse Tracker IT
-openmodplug-dsp       interpolation kernels and click-free ramps
-openmodplug           mixer, voices, Player (the facade)
-xtask                 differential tests against libopenmpt
+mpt     the library: module AST (mpt::module), MOD/S3M/XM/IT/MPTM parsers
+        (mpt::formats) and the Player
+xtask   differential tests against libopenmpt
 ```
 
 ```rust
-let module = openmodplug_formats::parse_module(&std::fs::read("song.it")?)?;
-let mut player = openmodplug::Player::new(module, openmodplug::RenderConfig::default());
+let module = mpt::parse_module(&std::fs::read("song.it")?)?;
+let mut player = mpt::Player::new(module, mpt::RenderConfig::default());
 let mut buffer = vec![0.0f32; 4096 * 2];
 while !player.is_finished() {
     player.render(&mut buffer); // interleaved stereo
@@ -83,15 +81,15 @@ Requires `libopenmpt-dev` version 0.6.9 (Debian package `0.6.9-1`) and
 suite still runs.
 
 The deterministic MOD fuzz test (`xtask/tests/fuzz_mod.rs`) checks 24 generated
-files by default. Use `OPENMODPLUG_FUZZ_CASES` and `OPENMODPLUG_FUZZ_SEED` for
+files by default. Use `MPT_FUZZ_CASES` and `MPT_FUZZ_SEED` for
 longer runs or to reproduce a failing seed.
 
 ## Examples
 
 ```
-cargo run --release -p openmodplug --example render_wav -- song.xm song.wav
-cargo run --release -p openmodplug --example pipe -- song.xm | aplay -f FLOAT_LE -c 2 -r 48000
-cargo run -p openmodplug --example info -- song.xm
+cargo run --release -p mpt --example render_wav -- song.xm song.wav
+cargo run --release -p mpt --example pipe -- song.xm | aplay -f FLOAT_LE -c 2 -r 48000
+cargo run -p mpt --example info -- song.xm
 ```
 
 `render_wav` writes a 16-bit WAV file, `pipe` streams raw `f32` PCM to any
@@ -167,10 +165,10 @@ instruments.
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option. Parts are derived from OpenMPT / libopenmpt under the BSD-3-Clause
-licence; see [NOTICE](NOTICE). openmodplug is not affiliated with ModPlug,
+licence; see [NOTICE](NOTICE). mpt is not affiliated with ModPlug,
 OpenMPT or libmodplug.
 
-The test modules are not part of the crates and keep their own licences;
+The test modules are not part of the crate and keep their own licences;
 see `testdata/README.md` and the `MANIFEST.md` files.
 
 Unless you explicitly state otherwise, any contribution intentionally

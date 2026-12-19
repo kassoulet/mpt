@@ -1,19 +1,18 @@
 //! Binary format parsers.
 //!
-//! ProTracker MOD, Scream Tracker 3 S3M, FastTracker 2 XM and Impulse
-//! Tracker IT are implemented.
+//! ProTracker MOD (and its many variants), Scream Tracker 3 S3M,
+//! FastTracker 2 XM, Impulse Tracker IT and OpenMPT MPTM. Each parser turns
+//! a byte slice into a [`Module`]; [`parse_module`] detects the format.
+//!
+//! The parsers are meant for untrusted input: they return an error instead
+//! of panicking on malformed data, and a header cannot make them allocate
+//! much more memory than the file could fill.
 
-#![cfg_attr(not(test), no_std)]
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-
-extern crate alloc;
-
-use alloc::{string::String, vec, vec::Vec};
-use openmodplug_core::{
+use crate::module::{
     Cell, ChannelSetting, LoopMode, Module, ModuleFormat, Note, OrderEntry, Pattern,
     PlaybackQuirks, Sample, SampleData, SampleLoop, VolumeCommand,
 };
+use alloc::{string::String, vec, vec::Vec};
 
 mod it;
 mod s3m;
@@ -457,7 +456,7 @@ pub fn parse_mod(data: &[u8]) -> Result<Module, FormatError> {
                     note: note_from_period(period),
                     instrument: sample,
                     volume_cmd: Default::default(),
-                    effect: openmodplug_core::EffectCommand { op: effect, param },
+                    effect: crate::module::EffectCommand { op: effect, param },
                 });
             }
         }
@@ -636,7 +635,7 @@ fn xm_envelope(
     sustain: u8,
     loop_start: u8,
     loop_end: u8,
-) -> openmodplug_core::Envelope {
+) -> crate::module::Envelope {
     let count = (points as usize).min(12);
     let mut nodes = Vec::with_capacity(count);
     let mut last_tick: u16 = 0;
@@ -650,7 +649,7 @@ fn xm_envelope(
             }
         }
         last_tick = tick;
-        nodes.push(openmodplug_core::EnvelopeNode { tick, value });
+        nodes.push(crate::module::EnvelopeNode { tick, value });
     }
     let enabled = (flags & 1) != 0 && !nodes.is_empty();
     let sustain_range = if sustain < 12 && (flags & 2) != 0 {
@@ -663,7 +662,7 @@ fn xm_envelope(
     } else {
         None
     };
-    openmodplug_core::Envelope {
+    crate::module::Envelope {
         enabled,
         carry: false,
         is_filter: false,
@@ -677,10 +676,7 @@ fn xm_envelope(
 fn xm_decode_sample(
     header: &XmSampleHeader,
     source: &[u8],
-) -> (
-    openmodplug_core::SampleData,
-    Option<openmodplug_core::SampleLoop>,
-) {
+) -> (crate::module::SampleData, Option<crate::module::SampleLoop>) {
     let bit16 = header.flags & XM_SAMPLE_16BIT != 0;
     let stereo = header.flags & XM_SAMPLE_STEREO != 0;
     let elem_bytes = if bit16 { 2usize } else { 1usize };
@@ -698,7 +694,7 @@ fn xm_decode_sample(
                     *slot = acc as i8;
                 }
             }
-            openmodplug_core::SampleData::Mono8(out)
+            crate::module::SampleData::Mono8(out)
         }
         (true, false) => {
             let mut out = vec![0i16; frames];
@@ -711,7 +707,7 @@ fn xm_decode_sample(
                     *slot = acc as i16;
                 }
             }
-            openmodplug_core::SampleData::Mono16(out)
+            crate::module::SampleData::Mono16(out)
         }
         (false, true) => {
             let mut out = vec![[0i8; 2]; frames];
@@ -727,7 +723,7 @@ fn xm_decode_sample(
                     slot[1] = right as i8;
                 }
             }
-            openmodplug_core::SampleData::Stereo8(out)
+            crate::module::SampleData::Stereo8(out)
         }
         (true, true) => {
             let mut out = vec![[0i16; 2]; frames];
@@ -748,7 +744,7 @@ fn xm_decode_sample(
                     slot[1] = right as i16;
                 }
             }
-            openmodplug_core::SampleData::Stereo16(out)
+            crate::module::SampleData::Stereo16(out)
         }
     };
 
@@ -756,7 +752,7 @@ fn xm_decode_sample(
         let start = header.loop_start as usize / frame_bytes;
         let end = (header.loop_start.saturating_add(header.loop_length)) as usize / frame_bytes;
         if end > start {
-            Some(openmodplug_core::SampleLoop {
+            Some(crate::module::SampleLoop {
                 start: start as u32,
                 end: end as u32,
                 mode: if header.flags & XM_SAMPLE_BIDI_LOOP != 0 {
@@ -913,26 +909,26 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
             }
             let volume_cmd = if (0x10..=0x50).contains(&vol) {
                 VolumeCommand {
-                    op: openmodplug_core::volume::SET_VOLUME,
+                    op: crate::module::volume::SET_VOLUME,
                     param: vol - 0x10,
                 }
             } else if vol >= 0x60 {
                 let local = vol & 0x0F;
                 let op = match vol >> 4 {
-                    0x6 => openmodplug_core::volume::VOLUME_SLIDE_DOWN,
-                    0x7 => openmodplug_core::volume::VOLUME_SLIDE_UP,
-                    0x8 => openmodplug_core::volume::FINE_VOLUME_SLIDE_DOWN,
-                    0x9 => openmodplug_core::volume::FINE_VOLUME_SLIDE_UP,
-                    0xA => openmodplug_core::volume::VIBRATO_SPEED,
-                    0xB => openmodplug_core::volume::VIBRATO_DEPTH,
-                    0xC => openmodplug_core::volume::SET_PAN,
-                    0xD => openmodplug_core::volume::PAN_SLIDE_LEFT,
-                    0xE => openmodplug_core::volume::PAN_SLIDE_RIGHT,
-                    _ => openmodplug_core::volume::TONE_PORTA,
+                    0x6 => crate::module::volume::VOLUME_SLIDE_DOWN,
+                    0x7 => crate::module::volume::VOLUME_SLIDE_UP,
+                    0x8 => crate::module::volume::FINE_VOLUME_SLIDE_DOWN,
+                    0x9 => crate::module::volume::FINE_VOLUME_SLIDE_UP,
+                    0xA => crate::module::volume::VIBRATO_SPEED,
+                    0xB => crate::module::volume::VIBRATO_DEPTH,
+                    0xC => crate::module::volume::SET_PAN,
+                    0xD => crate::module::volume::PAN_SLIDE_LEFT,
+                    0xE => crate::module::volume::PAN_SLIDE_RIGHT,
+                    _ => crate::module::volume::TONE_PORTA,
                 };
                 VolumeCommand {
                     op,
-                    param: if op == openmodplug_core::volume::SET_PAN {
+                    param: if op == crate::module::volume::SET_PAN {
                         local * 4
                     } else {
                         local
@@ -945,7 +941,7 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
                 note: ast_note,
                 instrument: instr,
                 volume_cmd,
-                effect: openmodplug_core::EffectCommand { op: cmd, param },
+                effect: crate::module::EffectCommand { op: cmd, param },
             };
         }
         patterns.push(pattern);
@@ -1051,7 +1047,7 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
             });
         }
 
-        let mut instrument = openmodplug_core::Instrument {
+        let mut instrument = crate::module::Instrument {
             name,
             fadeout: read_u16_le(&header_full, 239),
             global_volume: 128,
@@ -1086,7 +1082,7 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
             header_full[231],
             header_full[232],
         );
-        instrument.autovibrato = openmodplug_core::AutoVibrato {
+        instrument.autovibrato = crate::module::AutoVibrato {
             waveform: header_full[235],
             sweep: header_full[236],
             depth: header_full[237],
@@ -1342,7 +1338,7 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
     if saved_version != 0 && saved_version < 0x0127_0037 && saved_version != 0x0127_0000 {
         for pattern in &mut patterns {
             for cell in &mut pattern.cells {
-                if cell.volume_cmd.op == openmodplug_core::volume::VIBRATO_DEPTH {
+                if cell.volume_cmd.op == crate::module::volume::VIBRATO_DEPTH {
                     let vol = cell.volume_cmd.param & 0x0F;
                     if cell.effect.op == 0x06 && cell.volume_cmd.param > 0 {
                         cell.effect.op = 0x0A;
@@ -1597,7 +1593,7 @@ mod tests {
         let cell = module.patterns[0].cell(0, 0).unwrap();
         assert_eq!(cell.note, Note::Pitch(60));
         assert_eq!(cell.instrument, 1);
-        assert_eq!(cell.volume_cmd.op, openmodplug_core::volume::SET_VOLUME);
+        assert_eq!(cell.volume_cmd.op, crate::module::volume::SET_VOLUME);
         assert_eq!(cell.volume_cmd.param, 0);
         assert_eq!(module.instruments.len(), 1);
         assert_eq!(module.instruments[0].fadeout, 256);

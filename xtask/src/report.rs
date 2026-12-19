@@ -382,7 +382,7 @@ mod tests {
         fn new(name: &str) -> Self {
             let sequence = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
-                "openmodplug-report-check-{}-{sequence}-{name}",
+                "mpt-report-check-{}-{sequence}-{name}",
                 std::process::id()
             ));
             let _ = fs::remove_dir_all(&dir);

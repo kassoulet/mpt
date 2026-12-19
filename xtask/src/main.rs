@@ -573,7 +573,7 @@ fn render_html(
         r#"<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>openmodplug parity report</title>
+<title>mpt parity report</title>
 <style>
 body {{ font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 62rem; padding: 0 1rem; color: #1b1f23; }}
 h1 {{ font-size: 1.5rem; margin-bottom: .25rem; }}
@@ -601,7 +601,7 @@ audio {{ width: 13rem; height: 2rem; }}
 footer {{ margin-top: 2rem; color: #57606a; font-size: .9rem; }}
 code {{ background: #f6f8fa; padding: 0 .2rem; border-radius: 3px; }}
 </style>
-<h1>openmodplug ↔ libopenmpt parity</h1>
+<h1>mpt ↔ libopenmpt parity</h1>
 <p class="lead">Both players render the same tracker module at 48 kHz stereo; the loudness
 envelope, stereo balance and gain-matched waveform samples are compared against
 libopenmpt <code>{reference_version}</code> (recorded version <code>{recorded_version}</code>, Debian package <code>{package_version}</code>).
