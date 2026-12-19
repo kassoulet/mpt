@@ -1,8 +1,8 @@
 # mpt
 
-A tracker music player engine in pure Rust. It parses and plays ProTracker MOD,
+A tracker module decoder in pure Rust. It parses ProTracker MOD,
 Scream Tracker 3 S3M, FastTracker 2 XM, Impulse Tracker IT and OpenMPT MPTM
-modules with a tick-accurate sequencer and a windowed-sinc resampler, and is
+modules and renders them to PCM audio with a tick-accurate sequencer and a windowed-sinc resampler, and is
 tested sample by sample against libopenmpt.
 
 - `#![forbid(unsafe_code)]`
@@ -37,7 +37,8 @@ cargo run --release -p mpt --example pipe -- song.xm | aplay -f FLOAT_LE -c 2 -r
 cargo run -p mpt --example info -- song.xm
 ```
 
-The repository also has a live player using cpal in `examples/cpal-player`.
+The repository also has `mpt-play`, a command-line player using cpal, in
+`examples/mpt-play`.
 
 See the [repository](https://github.com/kassoulet/openmodplug) for the
 libopenmpt parity report and what is not implemented yet.

@@ -9,7 +9,7 @@ repository.workspace = true
 keywords.workspace = true
 categories = ["multimedia::audio", "no-std", "parser-implementations"]
 readme = "README.md"
-description = "no_std tracker module (MOD, S3M, XM, IT, MPTM) parser and tick-accurate player"
+description = "no_std tracker module decoder for MOD, S3M, XM, IT and MPTM, with tick-accurate playback"
 
 [dependencies]
 libm.workspace = true

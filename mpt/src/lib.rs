@@ -1,4 +1,4 @@
-//! Tracker module parsing and tick-accurate playback.
+//! Tracker module decoder: parsing and tick-accurate rendering to PCM.
 //!
 //! - [`formats`] parses MOD, S3M, XM, IT and MPTM files into a [`Module`].
 //! - [`module`] holds that data model, which you can also inspect or build

@@ -2,7 +2,7 @@
 resolver = "2"
 members = ["mpt", "xtask"]
 # Built separately: cpal needs system audio headers the library does not.
-exclude = ["examples/cpal-player"]
+exclude = ["examples/mpt-play"]
 
 [workspace.package]
 version = "0.1.0"

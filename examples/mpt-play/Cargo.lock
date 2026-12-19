@@ -111,14 +111,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cpal-player"
-version = "0.0.0"
-dependencies = [
- "cpal",
- "mpt",
-]
-
-[[package]]
 name = "dasp_sample"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -283,6 +275,14 @@ name = "mpt"
 version = "0.1.0"
 dependencies = [
  "libm",
+]
+
+[[package]]
+name = "mpt-play"
+version = "0.0.0"
+dependencies = [
+ "cpal",
+ "mpt",
 ]
 
 [[package]]

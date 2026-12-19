@@ -30,6 +30,6 @@ hooks = [
 repo = "local"
 hooks = [
     { id = "cargo-fmt", name = "cargo fmt", language = "system", entry = "cargo fmt --all --check", types = ["rust"], pass_filenames = false },
-    { id = "cargo-fmt-cpal-player", name = "cargo fmt (cpal-player)", language = "system", entry = "cargo fmt --manifest-path examples/cpal-player/Cargo.toml --check", files = "^examples/cpal-player/", types = ["rust"], pass_filenames = false },
+    { id = "cargo-fmt-mpt-play", name = "cargo fmt (mpt-play)", language = "system", entry = "cargo fmt --manifest-path examples/mpt-play/Cargo.toml --check", files = "^examples/mpt-play/", types = ["rust"], pass_filenames = false },
     { id = "cargo-clippy", name = "cargo clippy", language = "system", entry = "cargo clippy --workspace --all-targets -- -D warnings", types_or = ["rust", "toml"], pass_filenames = false },
 ]

@@ -12,8 +12,9 @@ minor version bump may break the API.
 - First release of `mpt`: MOD, S3M, XM, IT and MPTM parsing (`mpt::formats`,
   into the `mpt::module` AST) and playback (`mpt::Player`), tested against
   libopenmpt 0.6.9. Licensed under MIT OR Apache-2.0.
-- `render_wav`, `pipe` and `info` examples, and a live player using cpal in
-  `examples/cpal-player`.
+- `mpt-play`, a command-line player in `examples/mpt-play`: live playback
+  with cpal, `--wav` export, `--info` and `--interp`.
+- `render_wav`, `pipe` and `info` library examples.
 - `FormatError` implements `Display` and `core::error::Error`.
 
 ### Fixed

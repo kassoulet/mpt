@@ -87,8 +87,8 @@ jobs:
       - name: Package the crate
         run: cargo package -p mpt
 
-  cpal-player:
-    name: cpal player example
+  mpt-play:
+    name: mpt-play example player
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -97,11 +97,20 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: examples/cpal-player
+          workspaces: examples/mpt-play
       - name: Install ALSA headers
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
       - name: Clippy
-        run: cargo clippy --manifest-path examples/cpal-player/Cargo.toml -- -D warnings
+        run: cargo clippy --manifest-path examples/mpt-play/Cargo.toml -- -D warnings
+      # CI has no audio device, so only the modes that need none are run.
+      - name: Run --info and --wav
+        run: |
+          cargo build --release --manifest-path examples/mpt-play/Cargo.toml
+          play=examples/mpt-play/target/release/mpt-play
+          $play --info testdata/modules/TDZ3.MOD
+          $play --wav "$RUNNER_TEMP/out.wav" --interp cubic testdata/modules/TDZ3.MOD
+          test "$(head -c 4 "$RUNNER_TEMP/out.wav")" = RIFF
+          test "$(stat -c %s "$RUNNER_TEMP/out.wav")" -gt 1000000
 
   test:
     name: tests

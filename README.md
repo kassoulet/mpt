@@ -1,13 +1,15 @@
 # mpt
 
-A tracker music player engine in pure Rust: a `#![forbid(unsafe_code)]`,
-`no_std`-compatible library crate with a tick-accurate sequencer and a
-windowed-sinc resampler.
+A tracker module decoder in pure Rust: a `#![forbid(unsafe_code)]`,
+`no_std`-compatible library that turns MOD, S3M, XM, IT and MPTM files into
+PCM audio with a tick-accurate sequencer and a windowed-sinc resampler, and
+`mpt-play`, a command-line player built on it.
 
 ```
-mpt     the library: module AST (mpt::module), MOD/S3M/XM/IT/MPTM parsers
-        (mpt::formats) and the Player
-xtask   differential tests against libopenmpt
+mpt                  the decoder library: module AST (mpt::module),
+                     MOD/S3M/XM/IT/MPTM parsers (mpt::formats) and the Player
+examples/mpt-play    command-line player (live playback, WAV export, info)
+xtask                differential tests against libopenmpt
 ```
 
 ```rust
@@ -84,7 +86,24 @@ The deterministic MOD fuzz test (`xtask/tests/fuzz_mod.rs`) checks 24 generated
 files by default. Use `MPT_FUZZ_CASES` and `MPT_FUZZ_SEED` for
 longer runs or to reproduce a failing seed.
 
-## Examples
+## Command-line player
+
+`examples/mpt-play` plays a module on the default audio device with
+[cpal](https://crates.io/crates/cpal), writes it to a WAV file, or lists its
+contents. It is a separate crate because cpal needs the ALSA headers
+(`libasound2-dev`) on Linux:
+
+```
+cd examples/mpt-play
+cargo run --release -- ../../testdata/modules/TDZ3.MOD
+cargo run --release -- --wav out.wav ../../testdata/modules/TDZ3.MOD
+cargo run --release -- --info ../../testdata/modules/TDZ3.MOD
+cargo run --release -- --help
+```
+
+## Library examples
+
+The library itself has three small examples with no extra dependencies:
 
 ```
 cargo run --release -p mpt --example render_wav -- song.xm song.wav
@@ -94,14 +113,7 @@ cargo run -p mpt --example info -- song.xm
 
 `render_wav` writes a 16-bit WAV file, `pipe` streams raw `f32` PCM to any
 player that reads stdin (`aplay`, `pw-play`, `ffplay`), and `info` lists a
-module's contents. `examples/cpal-player` plays a module live on the
-default audio device with [cpal](https://crates.io/crates/cpal); it is a
-separate crate because cpal needs the ALSA headers (`libasound2-dev`) on
-Linux:
-
-```
-cd examples/cpal-player && cargo run --release -- ../../testdata/modules/TDZ3.MOD
-```
+module's contents.
 
 ## Development
 
