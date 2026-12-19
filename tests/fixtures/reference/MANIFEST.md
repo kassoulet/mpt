@@ -4,6 +4,12 @@ Curated tracker songs and OpenMPT test modules for differential audio
 testing against libopenmpt. Each file was downloaded directly over HTTPS
 and verified by its format header and SHA-256 checksum.
 
+The songs remain the work and copyright of the artists listed below. They
+are kept here only as test input and examples, are not part of the
+published crates, and are not covered by this repository's MIT/Apache-2.0
+licence. If you are the author of one of them and want it removed, please
+open an issue.
+
 | File | Format | Title | Artist | Source URL | Bytes | SHA-256 |
 | --- | --- | --- | --- | --- | ---: | --- |
 | `mod/space_debris.mod` | MOD | Space Debris | Captain (Markus Kaarlonen) | https://api.modarchive.org/downloads.php?moduleid=57925 | 347582 | `71e1cbdc8d19fef19fdcf68021ca53e7b9e4d0cdd5266abba73dd369d70d911c` |

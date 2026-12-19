@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 extern crate alloc;
 
@@ -17,7 +18,9 @@ pub const SINC_TAPS: usize = 8;
 /// Phase resolution of the windowed-sinc table.
 pub const SINC_PHASES: usize = 4096;
 
+/// Resampling interpolation used when reading samples at fractional positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InterpolationMode {
     /// 1-tap zero-order hold.
     Nearest,
@@ -34,6 +37,7 @@ pub enum InterpolationMode {
 /// Out-of-range indices must yield silence so the interpolators can read past
 /// the end of a one-shot sample without special cases.
 pub trait SampleSource {
+    /// Returns the sample value at `index`, or `0.0` if `index` is out of range.
     fn sample(&self, index: i64) -> f32;
 }
 
@@ -47,6 +51,7 @@ pub struct SincTable {
 }
 
 impl SincTable {
+    /// Builds the Kaiser-windowed sinc table ([`SINC_PHASES`] phases of [`SINC_TAPS`] taps).
     pub fn new() -> Self {
         // Kaiser beta 8.0: ~-80 dB stopband, the usual tracker compromise
         // between alias rejection and transient smearing.
@@ -174,6 +179,7 @@ pub struct Ramp {
 }
 
 impl Ramp {
+    /// Creates a ramp resting at gain `value`, with no ramp pending.
     pub fn new(value: f32) -> Self {
         let units = gain_units(value);
         Self {

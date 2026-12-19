@@ -1,0 +1,35 @@
+# Git hooks for prek (https://prek.j178.dev). Install once after cloning:
+#
+#     prek install
+#
+# Run every check on the whole tree, as CI does:
+#
+#     prek run --all-files
+#:schema https://www.schemastore.org/prek.json
+
+default_install_hook_types = ["pre-commit", "commit-msg"]
+
+[[repos]]
+repo = "builtin"
+hooks = [
+    { id = "trailing-whitespace" },
+    { id = "end-of-file-fixer" },
+    { id = "mixed-line-ending", args = ["--fix=lf"] },
+    { id = "check-merge-conflict" },
+    { id = "check-case-conflict" },
+    { id = "check-illegal-windows-names" },
+    { id = "check-toml" },
+    { id = "check-yaml" },
+    { id = "detect-private-key" },
+    # Test modules go up to about 2 MB; anything larger needs a second look.
+    { id = "check-added-large-files", args = ["--maxkb=2048"] },
+    { id = "check-commit-trailers", args = ["--deny", "Co-authored-by"] },
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+    { id = "cargo-fmt", name = "cargo fmt", language = "system", entry = "cargo fmt --all --check", types = ["rust"], pass_filenames = false },
+    { id = "cargo-fmt-cpal-player", name = "cargo fmt (cpal-player)", language = "system", entry = "cargo fmt --manifest-path examples/cpal-player/Cargo.toml --check", files = "^examples/cpal-player/", types = ["rust"], pass_filenames = false },
+    { id = "cargo-clippy", name = "cargo clippy", language = "system", entry = "cargo clippy --workspace --all-targets -- -D warnings", types_or = ["rust", "toml"], pass_filenames = false },
+]

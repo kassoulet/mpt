@@ -30,6 +30,15 @@ const IT_SAMPLE_BIDI_LOOP: u8 = 0x40;
 const IT_SAMPLE_BIDI_SUSTAIN: u8 = 0x80;
 
 /// Parses an Impulse Tracker IT module.
+///
+/// OpenMPT MPTM files, which share the `IMPM` header, are also accepted.
+/// Compressed (IT 2.14/2.15) and ModPlug ADPCM samples are decoded.
+///
+/// # Errors
+///
+/// Returns [`FormatError::Unsupported`] if the data does not start with
+/// `IMPM` or declares too many instruments or samples, and
+/// [`FormatError::TooShort`] when it is truncated.
 pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
     if data.len() < 192 {
         return Err(FormatError::TooShort);
@@ -272,9 +281,13 @@ pub fn parse_it(data: &[u8]) -> Result<Module, FormatError> {
     let channels_u16 = channels as u16;
 
     // Patterns.
+    let mut budget = crate::CellBudget::new();
     let mut patterns = Vec::with_capacity(num_pats);
     for &pat in &pat_pos {
         let (rows, cells) = parse_pattern(data, pat, channels);
+        // Each pattern is at most MAX_PATTERN_ROWS x MAX_CHANNELS, so
+        // checking after the allocation still bounds the total.
+        budget.take(rows as usize, channels)?;
         patterns.push(Pattern {
             rows,
             channels: channels_u16,
@@ -670,6 +683,15 @@ fn parse_sample(data: &[u8], h: &[u8], cwtv: u16) -> (Sample, usize) {
     let sus_begin = read_u32_le(h, 64);
     let sus_end_in = read_u32_le(h, 68);
     let ptr = read_u32_le(h, 72) as usize;
+    // Compressed IT samples can expand to at most 8 frames per byte (1-bit
+    // blocks); all other encodings to at most 2 (ADPCM nibbles).
+    let frames_per_byte = if flags & 0x08 != 0 { 8 } else { 2 };
+    let length = crate::bounded_sample_frames(
+        length,
+        data.len()
+            .saturating_sub(ptr)
+            .saturating_mul(frames_per_byte),
+    );
     let vib_rate = h.get(76).copied().unwrap_or(0);
     let vib_depth = h.get(77).copied().unwrap_or(0) & 0x7F;
     let vib_sweep = h.get(78).copied().unwrap_or(0);

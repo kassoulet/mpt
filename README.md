@@ -81,17 +81,43 @@ The deterministic MOD fuzz test (`xtask/tests/fuzz_mod.rs`) checks 24 generated
 files by default. Use `OPENMODPLUG_FUZZ_CASES` and `OPENMODPLUG_FUZZ_SEED` for
 longer runs or to reproduce a failing seed.
 
+## Examples
+
+```
+cargo run --release -p openmodplug --example render_wav -- song.xm song.wav
+cargo run --release -p openmodplug --example pipe -- song.xm | aplay -f FLOAT_LE -c 2 -r 48000
+cargo run -p openmodplug --example info -- song.xm
+```
+
+`render_wav` writes a 16-bit WAV file, `pipe` streams raw `f32` PCM to any
+player that reads stdin (`aplay`, `pw-play`, `ffplay`), and `info` lists a
+module's contents. `examples/cpal-player` plays a module live on the
+default audio device with [cpal](https://crates.io/crates/cpal); it is a
+separate crate because cpal needs the ALSA headers (`libasound2-dev`) on
+Linux:
+
+```
+cd examples/cpal-player && cargo run --release -- ../../testdata/modules/TDZ3.MOD
+```
+
 ## Development
 
-Enable the repository's Git hooks once after cloning:
+Install the Git hooks with [prek](https://prek.j178.dev) once after cloning:
 
 ```
-git config core.hooksPath .githooks
+prek install
 ```
 
-The `pre-commit` hook runs `cargo fmt --all --check` and
-`cargo clippy --workspace --all-targets -- -D warnings`. The `commit-msg`
-hook rejects commit messages with a `Co-authored-by:` trailer.
+They run file hygiene checks, `cargo fmt` and `cargo clippy` with warnings
+denied, and reject commit messages with a `Co-authored-by:` trailer
+(`prek.toml`). CI runs the same hooks with `prek run --all-files`, and also
+checks the documentation, a `no_std` build, the minimum Rust version
+(`rust-version` in `Cargo.toml`), `cargo package` for each crate, and the
+cpal example. `xtask/tests/robustness.rs` parses and plays corrupted copies
+of every test module and fails on a panic or an unbounded allocation.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for more, and
+[SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ## Scope
 
@@ -107,7 +133,8 @@ volume/panning/pitch/filter envelopes, NNA and duplicate checks with
 background voices, resonant filters, tremolo, IT vibrato/tremolo waveforms
 (including random), IT panbrello, IT instrument pan swing and random sample
 auto-vibrato, IT global volume and global volume slides, IT MIDI filter
-macros, song-loop detection (a repeat visit to the start row is not a
+macros, S3M AdLib instruments through an OPL3 emulator ported from
+libopenmpt, song-loop detection (a repeat visit to the start row is not a
 loop), and format quirks for ProTracker, ST3, FT2 and old ModPlug files.
 Resampling supports nearest, linear, cubic and 8-tap windowed-sinc modes
 with click-free ramps.
@@ -130,3 +157,18 @@ libopenmpt renders are nondeterministic (`storlek_19.it` and
 Not implemented: glissando, S3M/IT finetune, full IT MIDI output (only filter
 macros are applied), Startrekker AM external synthesis, and MPTM OPL FM
 instruments.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Parts are derived from OpenMPT / libopenmpt under the BSD-3-Clause
+licence; see [NOTICE](NOTICE). openmodplug is not affiliated with ModPlug,
+OpenMPT or libmodplug.
+
+The test modules are not part of the crates and keep their own licences;
+see `testdata/README.md` and the `MANIFEST.md` files.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in the work by you, as defined in the Apache-2.0
+license, shall be dual licensed as above, without any additional terms or
+conditions.
