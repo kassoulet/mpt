@@ -87,24 +87,83 @@ impl Report {
     /// Duration tolerance: a whole tick plus a little, so a difference in
     /// how the end of the song is detected does not fail the check.
     pub fn duration_ok(&self) -> bool {
-        self.ours_finished && (self.duration_seconds() - self.reference_seconds()).abs() <= 0.15
+        self.ours_finished
+            && (self.duration_seconds() - self.reference_seconds()).abs()
+                <= Self::MAX_DURATION_DELTA
     }
 
     /// Parity verdict, shared by the CLI, the HTML report and the tests.
     pub fn passed(&self) -> bool {
-        self.envelope_corr >= 0.90
-            && self.envelope_nrmse <= 0.50
-            && self.duration_ok()
-            && self.balance_delta.abs() <= Self::MAX_BALANCE_DELTA
-            && self.gain_db.abs() <= Self::MAX_GAIN_DB
-            && self.waveform_ok()
+        self.failed_checks().is_empty()
     }
 
-    pub fn waveform_ok(&self) -> bool {
-        self.waveform_corr >= Self::MIN_WAVEFORM_CORR
-            && self.waveform_nrmse <= Self::MAX_WAVEFORM_NRMSE
+    /// Missed checks, in report order, as measured value and threshold.
+    /// Empty when the song passes. A NaN value fails its check.
+    pub fn failed_checks(&self) -> Vec<String> {
+        let mut failures = Vec::new();
+        if !self.ours_finished {
+            failures.push(String::from("render did not reach the end of the song"));
+        }
+        let duration_delta = (self.duration_seconds() - self.reference_seconds()).abs();
+        if duration_delta.is_nan() || duration_delta > Self::MAX_DURATION_DELTA {
+            failures.push(format!(
+                "duration {:.3} s vs ref {:.3} s (±{:.2} s)",
+                self.duration_seconds(),
+                self.reference_seconds(),
+                Self::MAX_DURATION_DELTA
+            ));
+        }
+        if self.envelope_corr.is_nan() || self.envelope_corr < Self::MIN_ENVELOPE_CORR {
+            failures.push(format!(
+                "envelope corr {:.3} < {:.2}",
+                self.envelope_corr,
+                Self::MIN_ENVELOPE_CORR
+            ));
+        }
+        if self.envelope_nrmse.is_nan() || self.envelope_nrmse > Self::MAX_ENVELOPE_NRMSE {
+            failures.push(format!(
+                "envelope nrmse {:.3} > {:.2}",
+                self.envelope_nrmse,
+                Self::MAX_ENVELOPE_NRMSE
+            ));
+        }
+        if self.gain_db.abs().is_nan() || self.gain_db.abs() > Self::MAX_GAIN_DB {
+            failures.push(format!(
+                "level {:+.2} dB (limit ±{:.1} dB)",
+                self.gain_db,
+                Self::MAX_GAIN_DB
+            ));
+        }
+        if self.balance_delta.abs().is_nan() || self.balance_delta.abs() > Self::MAX_BALANCE_DELTA {
+            failures.push(format!(
+                "balance Δ {:+.3} (limit ±{:.2})",
+                self.balance_delta,
+                Self::MAX_BALANCE_DELTA
+            ));
+        }
+        if self.waveform_corr.is_nan() || self.waveform_corr < Self::MIN_WAVEFORM_CORR {
+            failures.push(format!(
+                "wave corr {:.3} < {:.2}",
+                self.waveform_corr,
+                Self::MIN_WAVEFORM_CORR
+            ));
+        }
+        if self.waveform_nrmse.is_nan() || self.waveform_nrmse > Self::MAX_WAVEFORM_NRMSE {
+            failures.push(format!(
+                "wave nrmse {:.3} > {:.2}",
+                self.waveform_nrmse,
+                Self::MAX_WAVEFORM_NRMSE
+            ));
+        }
+        failures
     }
 
+    /// Allowed duration difference from libopenmpt, in seconds.
+    pub const MAX_DURATION_DELTA: f32 = 0.15;
+    /// Envelope correlation must reach this.
+    pub const MIN_ENVELOPE_CORR: f32 = 0.90;
+    /// Gain-matched envelope NRMSE must stay below this.
+    pub const MAX_ENVELOPE_NRMSE: f32 = 0.50;
     /// Allowed stereo balance difference.
     pub const MAX_BALANCE_DELTA: f32 = 0.25;
     /// Allowed absolute level difference from libopenmpt, in dB.
@@ -874,6 +933,40 @@ mod tests {
             waveform_lag: 0,
             ours_finished: true,
         }
+    }
+
+    #[test]
+    fn failed_checks_name_each_missed_threshold() {
+        let failing = report();
+        assert_eq!(
+            failing.failed_checks(),
+            [
+                "envelope corr 0.850 < 0.90",
+                "wave corr 0.650 < 0.95",
+                "wave nrmse 0.600 > 0.35"
+            ]
+        );
+        assert!(!failing.passed());
+
+        let mut passing = failing;
+        passing.envelope_corr = 0.95;
+        passing.waveform_corr = 0.99;
+        passing.waveform_nrmse = 0.1;
+        assert!(passing.failed_checks().is_empty());
+        assert!(passing.passed());
+
+        let mut unfinished = passing.clone();
+        unfinished.ours_finished = false;
+        assert_eq!(
+            unfinished.failed_checks(),
+            ["render did not reach the end of the song"]
+        );
+        assert!(!unfinished.passed());
+
+        let mut nan = passing;
+        nan.envelope_corr = f32::NAN;
+        assert_eq!(nan.failed_checks(), ["envelope corr NaN < 0.90"]);
+        assert!(!nan.passed());
     }
 
     #[test]

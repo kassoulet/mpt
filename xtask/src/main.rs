@@ -495,6 +495,75 @@ fn opus_io(err: opus_pure::Error) -> std::io::Error {
     std::io::Error::other(err)
 }
 
+fn song_anchor(name: &str) -> String {
+    format!("song-{}", audio_base(name))
+}
+
+fn failed_check_spans(failures: &[String]) -> String {
+    failures
+        .iter()
+        .map(|detail| format!("<span class=\"failed-check\">{}</span>", escape(detail)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Filter controls for the song list. Filters by song name or failed check.
+const REPORT_SCRIPT: &str = r#"<script>
+(function () {
+  var input = document.getElementById("song-filter");
+  var only = document.getElementById("only-failures");
+  var count = document.getElementById("filter-count");
+  var songs = Array.prototype.slice.call(document.querySelectorAll("section.song"));
+  var groups = Array.prototype.slice.call(document.querySelectorAll("details.song-group"));
+  var top = document.getElementById("top-failures");
+  var topItems = top ? Array.prototype.slice.call(top.querySelectorAll("li")) : [];
+  function apply() {
+    var query = input.value.trim().toLowerCase();
+    var onlyFailed = only.checked;
+    var active = query !== "" || onlyFailed;
+    var shown = 0;
+    songs.forEach(function (song) {
+      var name = song.querySelector("h3").textContent.toLowerCase();
+      var checks = Array.prototype.map.call(song.querySelectorAll(".failed-check"), function (el) {
+        return el.textContent;
+      }).join(" ").toLowerCase();
+      var visible = (query === "" || name.indexOf(query) !== -1 || checks.indexOf(query) !== -1)
+        && (!onlyFailed || song.classList.contains("fail"));
+      song.hidden = !visible;
+      if (visible) shown += 1;
+    });
+    groups.forEach(function (group) {
+      var any = Array.prototype.some.call(group.querySelectorAll("section.song"), function (song) {
+        return !song.hidden;
+      });
+      group.hidden = !any;
+      if (any && active) group.open = true;
+    });
+    if (top) {
+      var topShown = 0;
+      topItems.forEach(function (item) {
+        var visible = query === "" || item.textContent.toLowerCase().indexOf(query) !== -1;
+        item.hidden = !visible;
+        if (visible) topShown += 1;
+      });
+      top.hidden = topShown === 0;
+    }
+    count.textContent = shown === songs.length
+      ? ""
+      : "Showing " + shown + " of " + songs.length + " songs";
+  }
+  function openHashTarget() {
+    var target = document.getElementById(location.hash.slice(1));
+    var group = target && target.closest("details.song-group");
+    if (group) group.open = true;
+  }
+  input.addEventListener("input", apply);
+  only.addEventListener("change", apply);
+  window.addEventListener("hashchange", openHashTarget);
+  openHashTarget();
+})();
+</script>"#;
+
 /// One page plus sidecar Opus files, so CI can publish it as-is.
 fn render_html(
     sinc: bool,
@@ -524,24 +593,35 @@ fn render_html(
             if *section != group {
                 continue;
             }
-            let verdict = if report.passed() { "ok" } else { "fail" };
+            let failures = report.failed_checks();
+            let ok = failures.is_empty();
+            let verdict = if ok { "ok" } else { "fail" };
             let ours = format!("audio/{}", audio_filename(&report.name, "ours"));
             let reference = format!("audio/{}", audio_filename(&report.name, "libopenmpt"));
+            let failed_block = if ok {
+                String::new()
+            } else {
+                format!(
+                    "<div class=\"failed-checks\"><em>failed checks</em> {}</div>\n\
+                     ",
+                    failed_check_spans(&failures)
+                )
+            };
             sections.push_str(&format!(
-                "<section class=\"song {verdict}\">\n\
-                 <div class=\"song-head\"><h3>{}</h3><span class=\"verdict\">{}</span></div>\n\
+                "<section class=\"song {verdict}\" id=\"{anchor}\">\n\
+                 <div class=\"song-head\"><h3>{name}</h3><span class=\"verdict\">{label}</span></div>\n\
                  <div class=\"metrics\">\
-                 <span><em>ours</em> {:.3} s</span>\
-                 <span><em>ref</em> {:.3} s</span>\
-                 <span><em>envelope corr</em> {:.3}</span>\
-                 <span><em>nrmse</em> {:.3}</span>\
-                 <span><em>gain</em> {:.2} dB</span>\
-                 <span><em>balance Δ</em> {:.3}</span>\
-                 <span><em>wave corr</em> {:.3}</span>\
-                 <span><em>wave nrmse</em> {:.3}</span>\
-                 <span><em>lag</em> {:+}</span>\
+                 <span><em>ours</em> {duration:.3} s</span>\
+                 <span><em>ref</em> {ref_seconds:.3} s</span>\
+                 <span><em>envelope corr</em> {envelope_corr:.3}</span>\
+                 <span><em>nrmse</em> {envelope_nrmse:.3}</span>\
+                 <span><em>gain</em> {gain_db:.2} dB</span>\
+                 <span><em>balance Δ</em> {balance_delta:.3}</span>\
+                 <span><em>wave corr</em> {waveform_corr:.3}</span>\
+                 <span><em>wave nrmse</em> {waveform_nrmse:.3}</span>\
+                 <span><em>lag</em> {waveform_lag:+}</span>\
                  </div>\n\
-                 <div class=\"renders\">\
+                 {failed_block}<div class=\"renders\">\
                  <div class=\"render\"><span class=\"label\">ours</span>\
                  <audio controls preload=\"none\"><source src=\"{ours}\" type=\"audio/ogg; codecs=opus\"></audio>\
                  <a href=\"{ours}\" download>download</a></div>\
@@ -550,21 +630,56 @@ fn render_html(
                  <a href=\"{reference}\" download>download</a></div>\
                  </div>\n\
                  </section>\n",
-                escape(&report.name),
-                if report.passed() { "ok" } else { "FAIL" },
-                report.duration_seconds(),
-                report.reference_seconds(),
-                report.envelope_corr,
-                report.envelope_nrmse,
-                report.gain_db,
-                report.balance_delta,
-                report.waveform_corr,
-                report.waveform_nrmse,
-                report.waveform_lag,
+                anchor = song_anchor(&report.name),
+                name = escape(&report.name),
+                label = if ok { "ok" } else { "FAIL" },
+                duration = report.duration_seconds(),
+                ref_seconds = report.reference_seconds(),
+                envelope_corr = report.envelope_corr,
+                envelope_nrmse = report.envelope_nrmse,
+                gain_db = report.gain_db,
+                balance_delta = report.balance_delta,
+                waveform_corr = report.waveform_corr,
+                waveform_nrmse = report.waveform_nrmse,
+                waveform_lag = report.waveform_lag,
             ));
         }
         sections.push_str("</details>\n");
     }
+    let mut top: Vec<(&Report, Vec<String>)> = reports
+        .iter()
+        .filter_map(|(report, _)| {
+            let failures = report.failed_checks();
+            (!failures.is_empty()).then_some((report, failures))
+        })
+        .collect();
+    top.sort_by(|(a, a_fail), (b, b_fail)| {
+        b_fail
+            .len()
+            .cmp(&a_fail.len())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let top_failures = if top.is_empty() {
+        String::new()
+    } else {
+        let mut items = String::new();
+        for (report, failures) in &top {
+            items.push_str(&format!(
+                "<li><a href=\"#{anchor}\">{name}</a> {checks}</li>\n",
+                anchor = song_anchor(&report.name),
+                name = escape(&report.name),
+                checks = failed_check_spans(failures),
+            ));
+        }
+        format!(
+            "<section class=\"top-failures\" id=\"top-failures\">\n\
+             <h2>Top failures <span class=\"group-count\">{count} songs · ranked by failed checks</span></h2>\n\
+             <ol>\n{items}</ol>\n\
+             </section>\n",
+            count = top.len(),
+            items = items,
+        )
+    };
     let mut skipped_rows = String::new();
     for note in skipped {
         skipped_rows.push_str(&format!("<li>{}</li>\n", escape(note)));
@@ -578,6 +693,10 @@ fn render_html(
 body {{ font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 62rem; padding: 0 1rem; color: #1b1f23; }}
 h1 {{ font-size: 1.5rem; margin-bottom: .25rem; }}
 p.lead {{ margin-top: 0; color: #57606a; }}
+[hidden] {{ display: none !important; }}
+.filter {{ display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; margin: 1rem 0; padding: .5rem .75rem; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; font-size: .9rem; }}
+.filter input[type="search"] {{ font: inherit; padding: .15rem .4rem; min-width: 15rem; }}
+.filter input[type="checkbox"] {{ vertical-align: middle; }}
 .song-group {{ margin: 2rem 0; }}
 .song-group > summary {{ cursor: pointer; border-bottom: 2px solid #d0d7de; padding-bottom: .35rem; }}
 .song-group[open] > summary {{ margin-bottom: .8rem; }}
@@ -591,6 +710,14 @@ p.lead {{ margin-top: 0; color: #57606a; }}
 .song.fail .verdict {{ color: #cf222e; }}
 .metrics {{ display: flex; flex-wrap: wrap; gap: .15rem 1.1rem; margin: .35rem 0 .45rem; font-variant-numeric: tabular-nums; font-size: .9rem; }}
 .metrics em {{ color: #57606a; font-style: normal; }}
+.failed-checks {{ display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .4rem; margin: .1rem 0 .45rem; font-size: .85rem; }}
+.failed-checks em {{ color: #57606a; font-style: normal; margin-right: .2rem; }}
+.failed-check {{ display: inline-block; padding: 0 .45rem; border-radius: 999px; background: #ffebe9; border: 1px solid #ffcecb; color: #a40e26; font-variant-numeric: tabular-nums; }}
+.top-failures {{ margin: 1.5rem 0; padding: .65rem 1rem; border: 1px solid #cf222e; border-radius: 6px; background: #fff5f5; }}
+.top-failures h2 {{ font-size: 1.1rem; margin: 0; }}
+.top-failures ol {{ margin: .4rem 0 0; padding-left: 1.5rem; }}
+.top-failures li {{ margin: .3rem 0; }}
+.top-failures li .failed-check {{ margin-left: .25rem; }}
 .renders {{ display: flex; flex-wrap: wrap; gap: .15rem 1.5rem; }}
 .render {{ display: inline-flex; align-items: center; gap: .4rem; margin: .15rem 0; }}
 .label {{ color: #57606a; font-size: .85rem; }}
@@ -610,6 +737,14 @@ download. Current Chrome, Firefox, Edge, and Safari 18.4 or newer can play
 Opus in the page; use the download links in older browsers.</p>
 <p class="summary"><b>{passed}/{total}</b> modules match libopenmpt
 ({failed} failed, {skipped} skipped) · kernel: <code>{kernel}</code></p>
+<p>Each failed song lists the checks it missed. The filter finds a song by name
+or failed check, and the list below ranks failures by number of failed checks.</p>
+<div class="filter">
+<label>Filter <input type="search" id="song-filter" placeholder="name or failed check" autocomplete="off"></label>
+<label><input type="checkbox" id="only-failures"> Only failures</label>
+<span id="filter-count" class="group-count"></span>
+</div>
+{top_failures}
 {sections}
 <h2>Skipped</h2>
 <ul>
@@ -617,6 +752,7 @@ Opus in the page; use the download links in older browsers.</p>
 <footer>Passing needs envelope correlation ≥ 0.90, NRMSE ≤ 0.50, waveform
 correlation ≥ 0.95, waveform NRMSE ≤ 0.35, duration within 0.15 s of
 libopenmpt, level within 2 dB and stereo balance within 0.25.</footer>
+{script}
 </html>
 "#,
         total = reports.len(),
@@ -630,5 +766,58 @@ libopenmpt, level within 2 dB and stereo balance within 0.25.</footer>
         } else {
             "linear"
         },
+        top_failures = top_failures,
+        script = REPORT_SCRIPT,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(name: &str) -> Report {
+        Report {
+            name: name.to_owned(),
+            frames_ours: 48_000,
+            frames_ref: 48_000,
+            envelope_corr: 0.99,
+            envelope_nrmse: 0.02,
+            gain_db: 0.0,
+            balance_delta: 0.0,
+            waveform_corr: 0.99,
+            waveform_nrmse: 0.02,
+            waveform_lag: 0,
+            ours_finished: true,
+        }
+    }
+
+    #[test]
+    fn html_lists_failed_checks_and_ranks_top_failures() {
+        let mut one = report("one.it");
+        one.envelope_corr = 0.80;
+        let mut two = report("two.it");
+        two.gain_db = 4.0;
+        two.balance_delta = 0.5;
+        two.ours_finished = false;
+        let reports = vec![
+            (report("ok.it"), "demo-songs"),
+            (one, "demo-songs"),
+            (two, "demo-songs"),
+        ];
+        let html = render_html(false, "0.6.9", &reports, &[]);
+        assert!(html.contains("id=\"song-one.it\""));
+        assert!(html.contains("envelope corr 0.800 &lt; 0.90"));
+        assert!(html.contains("render did not reach the end of the song"));
+        assert!(html.contains("level +4.00 dB (limit ±2.0 dB)"));
+        assert!(html.contains("balance Δ +0.500 (limit ±0.25)"));
+        assert!(html.contains("id=\"top-failures\""));
+        assert!(html.contains("id=\"song-filter\""));
+        assert!(html.contains("id=\"only-failures\""));
+        // two.it failed more checks, so it comes before one.it.
+        let top = &html[html.find("id=\"top-failures\"").unwrap()..];
+        assert!(top.find("two.it").unwrap() < top.find("one.it").unwrap());
+
+        let passing = render_html(false, "0.6.9", &reports[..1], &[]);
+        assert!(!passing.contains("id=\"top-failures\""));
+    }
 }

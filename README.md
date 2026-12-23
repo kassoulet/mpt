@@ -48,6 +48,9 @@ cargo run -p xtask --release -- --html target/report/index.html
 version and workspace source files. With `--html`, a cached report is reused
 only when its audio files are present and match the cache key.
 
+Each failed song in the HTML report lists the checks it missed. The page also
+has a ranked top-failures list and a filter for song names or failed checks.
+
 The HTML report writes both renders of each module as Ogg Opus files in an
 `audio/` folder beside the page for playback and download. Trailing silence is
 trimmed from each render before Opus encoding, so the full report stays below
