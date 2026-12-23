@@ -9,6 +9,10 @@ minor version bump may break the API.
 
 ### Added
 
+- Instrument and sample mute control: `Player::set_instrument_mute_status`
+  and `Player::get_instrument_mute_status`. Like libopenmpt, the 0-based
+  index selects instruments in instrument mode and samples otherwise, and
+  the mute applies to the next note trigger or retrigger.
 - First release of `mpt`: MOD, S3M, XM, IT and MPTM parsing (`mpt::formats`,
   into the `mpt::module` AST) and playback (`mpt::Player`), tested against
   libopenmpt 0.6.9. Licensed under MIT OR Apache-2.0.

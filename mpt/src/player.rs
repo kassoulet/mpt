@@ -597,6 +597,9 @@ struct Channel {
     /// IT new-note action copied from the last instrument that changed the channel.
     it_nna: NewNoteAction,
     muted: bool,
+    /// The last note trigger or retrigger was muted, so the channel stays
+    /// silent until an unmuted trigger.
+    muted_note: bool,
     surround: bool,
     /// Selected sample index (0-based) for MOD playback.
     sample: Option<usize>,
@@ -783,6 +786,7 @@ impl Channel {
             it_ins_vol: 64,
             it_nna: NewNoteAction::Cut,
             muted: setting.muted,
+            muted_note: false,
             surround: setting.surround,
             sample: None,
             note: 0,
@@ -1282,6 +1286,8 @@ fn xm_setup_filter(c: &mut Channel, rate: f64, reset: bool) {
 pub struct Player {
     module: Module,
     config: RenderConfig,
+    /// Mute flags for instruments (instrument mode) or samples (sample mode).
+    muted: Vec<bool>,
     table: SincTable,
     bank: Vec<SampleFrames>,
     channels: Vec<Channel>,
@@ -1415,11 +1421,19 @@ impl Player {
 
         let fade_total = (config.sample_rate * 0.1).max(1.0);
         let initial_global_volume = module.global_volume;
+        let instrument_mode = !module.instruments.is_empty()
+            && matches!(module.format, ModuleFormat::Xm | ModuleFormat::It);
+        let mute_len = if instrument_mode {
+            module.instruments.len()
+        } else {
+            module.samples.len()
+        };
         let mut player = Self {
             speed: module.initial_speed.max(1),
             tempo: module.initial_tempo.clamp(1, 255),
             module,
             config,
+            muted: alloc::vec![false; mute_len],
             table: SincTable::new(),
             bank,
             channels,
@@ -1470,6 +1484,33 @@ impl Player {
     /// Returns the render configuration this player was created with.
     pub fn config(&self) -> RenderConfig {
         self.config
+    }
+
+    /// Mutes or unmutes an instrument or sample during playback.
+    ///
+    /// For XM or IT with instruments, `instrument` is a 0-based instrument
+    /// index and notes played by that instrument become silent. Otherwise it
+    /// is a 0-based sample index and notes that play that sample become
+    /// silent.
+    ///
+    /// Like libopenmpt's instrument mute, the change takes effect when a note
+    /// is triggered or retriggered; a note that is already playing keeps
+    /// playing until then. Returns `false` and changes nothing when
+    /// `instrument` is out of range.
+    pub fn set_instrument_mute_status(&mut self, instrument: usize, mute: bool) -> bool {
+        match self.muted.get_mut(instrument) {
+            Some(slot) => {
+                *slot = mute;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Returns the mute status set by [`Player::set_instrument_mute_status`],
+    /// or `None` if `instrument` is out of range.
+    pub fn get_instrument_mute_status(&self, instrument: usize) -> Option<bool> {
+        self.muted.get(instrument).copied()
     }
 
     /// Returns the current order, row and tick.
@@ -3170,6 +3211,8 @@ impl Player {
                     xm_setup_filter(c, rate, true);
                 }
             }
+            let xm_instrument = self.channels[ch].xm_instrument;
+            self.apply_note_mute(ch, xm_instrument, sample_idx);
         }
     }
 
@@ -3525,6 +3568,74 @@ impl Player {
     fn instrument_mode(&self) -> bool {
         !self.module.instruments.is_empty()
             && matches!(self.module.format, ModuleFormat::Xm | ModuleFormat::It)
+    }
+
+    fn note_is_muted(&self, instrument: Option<usize>, sample: usize) -> bool {
+        if self.instrument_mode() {
+            instrument.is_some_and(|i| self.muted.get(i).copied().unwrap_or(false))
+        } else {
+            self.muted.get(sample).copied().unwrap_or(false)
+        }
+    }
+
+    fn current_note_is_muted(&self, ch: usize) -> bool {
+        let c = &self.channels[ch];
+        self.note_is_muted(c.instrument.checked_sub(1).map(usize::from), c.voice.sample)
+    }
+
+    /// Applies instrument/sample mute to a newly triggered note.
+    fn apply_note_mute(&mut self, ch: usize, instrument: Option<usize>, sample: usize) {
+        if self.note_is_muted(instrument, sample) {
+            self.silence_muted_note(ch);
+        } else {
+            self.channels[ch].muted_note = false;
+        }
+    }
+
+    /// Recomputes the period after a retrigger that follows a muted note.
+    fn restore_retrigger_period(&self, ch: usize) -> Option<f64> {
+        let c = &self.channels[ch];
+        if self.is_mod() {
+            let period = pt_period_from_note(c.note.min(119), c.mod_finetune);
+            return (period > 0.0).then_some(period);
+        }
+        if !matches!(self.module.format, ModuleFormat::S3m | ModuleFormat::It) {
+            return None;
+        }
+        let (sample, _, _, mapped) = self.resolve_note(c.instrument, c.note.min(119))?;
+        let c5 = self.module.samples.get(sample)?.c5_speed.max(1);
+        let period = note_period_for(
+            mapped,
+            c5,
+            self.module.format,
+            self.module.linear_slides,
+            self.it_hertz(),
+        ) as f64;
+        (period > 0.0).then_some(period)
+    }
+
+    /// Silences the channel after a note triggered with a muted instrument or
+    /// sample. Mirrors libopenmpt's NoteChange period-0 state: the channel is
+    /// silent until an unmuted note triggers.
+    fn silence_muted_note(&mut self, ch: usize) {
+        let is_mod = self.is_mod();
+        let is_xm = self.is_xm();
+        Self::mark_note_muted(&mut self.channels[ch], is_mod, is_xm);
+    }
+
+    fn mark_note_muted(c: &mut Channel, is_mod: bool, is_xm: bool) {
+        c.muted_note = true;
+        c.voice.active = false;
+        c.voice.step = 0.0;
+        c.voice.left.reset(0.0);
+        c.voice.right.reset(0.0);
+        if is_mod {
+            c.mod_period = 0.0;
+        } else if is_xm {
+            c.xm_period = 0;
+        } else {
+            c.s3m_period = 0.0;
+        }
     }
 
     fn cycle_tick(&self, tick: u16) -> u16 {
@@ -4123,6 +4234,8 @@ impl Player {
                                 channel.it_stopped = false;
                             }
                             channel.voice.start(sample, meta, 0.0, 0, rate, gain_scale);
+                            let ins = instrument.checked_sub(1).map(usize::from);
+                            self.apply_note_mute(ch, ins, sample);
                         }
                     } else {
                         let old_instrument = self.channels[ch].instrument;
@@ -4337,9 +4450,10 @@ impl Player {
             offset = meta.loop_start;
         }
         let active = !meta.left.is_empty() && (offset as usize) < meta.left.len();
+        let muted_note = self.channels[ch].muted_note;
         let channel = &mut self.channels[ch];
         channel.voice.pos = offset as f64;
-        channel.voice.active = active;
+        channel.voice.active = active && !muted_note;
     }
 
     fn trigger_delayed_note(&mut self, ch: usize, note: u8, instrument: u8) {
@@ -5043,6 +5157,8 @@ impl Player {
             }
             self.channels[ch].adlib_keyoff = false;
         }
+        let ins = inst.checked_sub(1).map(usize::from);
+        self.apply_note_mute(ch, ins, sample);
     }
 
     fn trigger_note_mod(&mut self, ch: usize, note: u8, instrument: u8, offset: u32) {
@@ -5103,6 +5219,7 @@ impl Player {
                 channel.voice.step = pt_step(period, rate);
             }
         }
+        self.apply_note_mute(ch, None, sample_idx);
     }
 
     fn porta_target_note(&mut self, ch: usize, note: u8, instrument: u8) {
@@ -5169,9 +5286,15 @@ impl Player {
                 }
             } else if newly_stopped {
                 // Tone portamento without instrument on a stopped channel
-                // restarts the current sample from position 0.
+                // restarts the current sample from position 0. After a muted
+                // note the old period is 0, so use the target period.
                 let sample_idx = self.channels[ch].sample;
-                let period = self.channels[ch].mod_period;
+                let target = pt_period_from_note(note, self.channels[ch].mod_finetune);
+                let period = if self.channels[ch].mod_period > 0.0 {
+                    self.channels[ch].mod_period
+                } else {
+                    target
+                };
                 if let Some(sample_idx) = sample_idx {
                     if sample_idx < self.module.samples.len()
                         && !self.bank[sample_idx].left.is_empty()
@@ -5188,9 +5311,11 @@ impl Player {
             }
             let finetune = self.channels[ch].mod_finetune;
             let target = pt_period_from_note(note, finetune);
-            let channel = &mut self.channels[ch];
-            channel.porta_target_period = Some(target);
-            channel.note = note;
+            self.channels[ch].porta_target_period = Some(target);
+            self.channels[ch].note = note;
+            if let Some(sample) = self.channels[ch].sample {
+                self.apply_note_mute(ch, None, sample);
+            }
             return;
         }
 
@@ -5245,6 +5370,7 @@ impl Player {
                 if self.module.format == ModuleFormat::It {
                     c.volume = self.module.samples[old_sample].default_volume.min(64);
                 }
+                self.apply_note_mute(ch, None, old_sample);
                 return;
             }
             // IT sample mode: an out-of-range instrument number switches to
@@ -5295,10 +5421,11 @@ impl Player {
                 self.module.linear_slides,
                 self.it_hertz(),
             ) as f64;
-            let c = &mut self.channels[ch];
-            c.note = note.min(119);
-            c.s3m_target = Some(target);
-            c.new_instrument = 0;
+            let sample = self.channels[ch].voice.sample;
+            self.channels[ch].note = note.min(119);
+            self.channels[ch].s3m_target = Some(target);
+            self.channels[ch].new_instrument = 0;
+            self.apply_note_mute(ch, None, sample);
             return;
         }
         if let Some((sample, mut semis, gain_scale, mapped)) =
@@ -5387,6 +5514,8 @@ impl Player {
             } else {
                 channel.porta_target = Some(semis);
             }
+            let ins = inst.checked_sub(1).map(usize::from);
+            self.apply_note_mute(ch, ins, effective_sample);
         } else {
             let c = &mut self.channels[ch];
             if c.voice.active {
@@ -6541,6 +6670,16 @@ impl Player {
             }
         }
 
+        let retrig_muted = self.current_note_is_muted(ch);
+        let was_muted = self.channels[ch].muted_note;
+        let it_old_period = self.module.format == ModuleFormat::It
+            && !self.channels[ch].row_has_note
+            && self.channels[ch].s3m_period > 0.0;
+        let retrig_restore_period = if was_muted && !retrig_muted && !it_old_period {
+            self.restore_retrigger_period(ch)
+        } else {
+            None
+        };
         {
             let channel = &mut self.channels[ch];
             let op = channel.effect;
@@ -6617,7 +6756,15 @@ impl Player {
                         channel.fast_ramp = true;
                     }
                     channel.new_instrument = 0;
-                    channel.voice.retrigger();
+                    if retrig_muted && !it_old_period {
+                        Self::mark_note_muted(channel, false, false);
+                    } else {
+                        channel.muted_note = false;
+                        if let Some(period) = retrig_restore_period {
+                            channel.s3m_period = period;
+                        }
+                        channel.voice.retrigger();
+                    }
                 }
             }
         }
@@ -6966,6 +7113,13 @@ impl Player {
         let op = self.channels[ch].effect;
         let param = self.channels[ch].param;
         let skip_vol_slide = param == 0;
+        let retrig_muted = self.current_note_is_muted(ch);
+        let was_muted = self.channels[ch].muted_note;
+        let retrig_restore_period = if was_muted && !retrig_muted {
+            self.restore_retrigger_period(ch)
+        } else {
+            None
+        };
 
         {
             let channel = &mut self.channels[ch];
@@ -7029,10 +7183,19 @@ impl Player {
                 let x = (param & 0x0F) as u16;
                 if x != 0 && !(cyc == 0 && channel.row_has_note) && cyc.is_multiple_of(x) {
                     // libopenmpt's NoteChange on retrigger restarts the current
-                    // sample and cancels any pending instrument swap.
+                    // sample, cancels any pending instrument swap and applies
+                    // the current mute status.
                     channel.new_instrument = 0;
-                    channel.voice.retrigger();
-                    channel.fast_ramp = true;
+                    if retrig_muted {
+                        Self::mark_note_muted(channel, true, false);
+                    } else {
+                        channel.muted_note = false;
+                        if let Some(period) = retrig_restore_period {
+                            channel.mod_period = period;
+                        }
+                        channel.voice.retrigger();
+                        channel.fast_ramp = true;
+                    }
                 }
             }
 
@@ -8162,6 +8325,178 @@ mod tests {
         assert!(fifth > 0);
         assert_eq!(pos, 65);
         assert_eq!(depth, 545);
+    }
+
+    /// Like `test_module`, but with a long forward loop so playback lasts
+    /// across several rows and retriggers.
+    fn looped_test_module(rows: u16, cells: &[(u16, Cell)]) -> Module {
+        let sine: Vec<i8> = (0..4096)
+            .map(|i| (libm::sin(i as f64 * core::f64::consts::TAU / 32.0) * 100.0) as i8)
+            .collect();
+        let mut module = test_module(rows, cells);
+        module.samples[0].data = SampleData::Mono8(sine);
+        module.samples[0].loop_info = Some(SampleLoop {
+            start: 0,
+            end: 4096,
+            mode: LoopMode::Forward,
+        });
+        module
+    }
+
+    /// Adds instruments that map every note to sample slot `1..=count`.
+    fn add_instruments(module: &mut Module, count: u16) {
+        module.instruments = (1..=count)
+            .map(|sample| {
+                let mut ins = Instrument::default();
+                for (i, slot) in ins.note_sample_map.iter_mut().enumerate() {
+                    *slot = (i as u8, sample);
+                }
+                ins
+            })
+            .collect();
+    }
+
+    #[test]
+    fn sample_mute_silences_triggered_notes() {
+        assert_mute_roundtrip(test_module(2, &[(0, note_cell(60)), (1, note_cell(60))]));
+    }
+
+    #[test]
+    fn instrument_mute_silences_triggered_notes() {
+        let mut module = test_module(2, &[(0, note_cell(60)), (1, note_cell(60))]);
+        module.format = ModuleFormat::It;
+        add_instruments(&mut module, 1);
+        assert_mute_roundtrip(module);
+    }
+
+    #[test]
+    fn xm_instrument_and_sample_mute_silence_triggered_notes() {
+        for use_instruments in [true, false] {
+            let mut module = test_module(2, &[(0, note_cell(60)), (1, note_cell(60))]);
+            module.format = ModuleFormat::Xm;
+            if use_instruments {
+                add_instruments(&mut module, 1);
+            }
+            assert_mute_roundtrip(module);
+        }
+    }
+
+    fn assert_mute_roundtrip(module: Module) {
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        assert_eq!(player.get_instrument_mute_status(0), Some(false));
+        assert!(!player.set_instrument_mute_status(99, true));
+        assert_eq!(player.get_instrument_mute_status(99), None);
+        assert!(player.set_instrument_mute_status(0, true));
+        assert_eq!(player.get_instrument_mute_status(0), Some(true));
+
+        let muted = render_frames(&mut player, 960 * 6);
+        assert!(muted.iter().all(|s| *s == 0.0));
+
+        assert!(player.set_instrument_mute_status(0, false));
+        let unmuted = render_frames(&mut player, 960 * 6 + 128);
+        assert!(unmuted.iter().any(|s| s.abs() > 0.1));
+    }
+
+    #[test]
+    fn muting_does_not_cut_a_note_that_is_already_playing() {
+        let module = test_module(1, &[(0, note_cell(60))]);
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        let before = render_frames(&mut player, 200);
+        assert!(before.iter().any(|s| s.abs() > 0.1));
+        assert!(player.set_instrument_mute_status(0, true));
+        let after = render_frames(&mut player, 200);
+        assert!(after.iter().any(|s| s.abs() > 0.1));
+    }
+
+    #[test]
+    fn mute_only_silences_the_selected_index() {
+        let cells = [
+            (0, note_cell(60)),
+            (
+                1,
+                Cell {
+                    instrument: 2,
+                    ..note_cell(60)
+                },
+            ),
+        ];
+        let mut module = looped_test_module(2, &cells);
+        module.samples.push(module.samples[0].clone());
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        assert!(player.set_instrument_mute_status(0, true));
+        let muted = render_frames(&mut player, 960 * 6);
+        assert!(muted.iter().all(|s| *s == 0.0));
+        let audible = render_frames(&mut player, 960 * 6 + 128);
+        assert!(audible.iter().any(|s| s.abs() > 0.1));
+
+        let mut module = looped_test_module(2, &cells);
+        module.format = ModuleFormat::It;
+        module.samples.push(module.samples[0].clone());
+        add_instruments(&mut module, 2);
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        assert!(player.set_instrument_mute_status(0, true));
+        let muted = render_frames(&mut player, 960 * 6);
+        assert!(muted.iter().all(|s| *s == 0.0));
+        let audible = render_frames(&mut player, 960 * 6 + 128);
+        assert!(audible.iter().any(|s| s.abs() > 0.1));
+    }
+
+    #[test]
+    fn mod_retrigger_applies_current_mute_status() {
+        let module = looped_test_module(
+            2,
+            &[(0, note_cell(60)), (1, effect_cell(fx::SPECIAL, 0x92))],
+        );
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        let row0 = render_frames(&mut player, 960 * 6);
+        assert!(row0.iter().any(|s| s.abs() > 0.1));
+        assert!(player.set_instrument_mute_status(0, true));
+        let row1 = render_frames(&mut player, 960 * 6);
+        assert!(row1.iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn s3m_retrigger_applies_current_mute_status() {
+        let mut module =
+            looped_test_module(2, &[(0, note_cell(60)), (1, effect_cell(fx::RETRIG, 0x01))]);
+        module.format = ModuleFormat::S3m;
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        let row0 = render_frames(&mut player, 960 * 6);
+        assert!(row0.iter().any(|s| s.abs() > 0.1));
+        assert!(player.set_instrument_mute_status(0, true));
+        let row1 = render_frames(&mut player, 960 * 6);
+        assert!(row1[960 * 5..].iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn it_retrigger_applies_current_mute_status() {
+        let cell = Cell {
+            effect: EffectCommand {
+                op: fx::RETRIG,
+                param: 0x01,
+            },
+            ..note_cell(60)
+        };
+        let mut module = looped_test_module(1, &[(0, cell)]);
+        module.format = ModuleFormat::It;
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        let tick0 = render_frames(&mut player, 960);
+        assert!(tick0.iter().any(|s| s.abs() > 0.1));
+        assert!(player.set_instrument_mute_status(0, true));
+        let rest = render_frames(&mut player, 960 * 5);
+        assert!(rest[960 * 4..].iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn xm_retrigger_applies_current_mute_status() {
+        let mut module = looped_test_module(2, &[(0, note_cell(60)), (1, effect_cell(0x1B, 0x01))]);
+        module.format = ModuleFormat::Xm;
+        let mut player = Player::new(module, config(InterpolationMode::Linear));
+        let row0 = render_frames(&mut player, 960 * 6);
+        assert!(row0.iter().any(|s| s.abs() > 0.1));
+        assert!(player.set_instrument_mute_status(0, true));
+        let row1 = render_frames(&mut player, 960 * 6);
+        assert!(row1[960 * 5..].iter().all(|s| *s == 0.0));
     }
 
     #[test]
