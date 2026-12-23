@@ -8,9 +8,8 @@ publish = false
 description = "Differential test harness against libopenmpt"
 
 [dependencies]
-openmodplug.workspace = true
+mpt.workspace = true
 opus-pure = "0.2.6"
-openmodplug-formats.workspace = true
 
 [lib]
 name = "xtask"

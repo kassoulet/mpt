@@ -1,0 +1,15 @@
+[package]
+name = "mpt-play"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Command-line tracker module player built on mpt and cpal"
+
+# Kept out of the main workspace: cpal needs the ALSA development headers on
+# Linux, which the library does not.
+[workspace]
+
+[dependencies]
+mpt = { path = "../../mpt" }
+cpal = "0.18"

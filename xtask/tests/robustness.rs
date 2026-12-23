@@ -8,8 +8,8 @@
 //! the test after printing the file and mutation that caused it, so a
 //! regression cannot exhaust the machine's memory.
 //!
-//! Set `OPENMODPLUG_ROBUST_CASES` for more mutations per file and
-//! `OPENMODPLUG_ROBUST_SEED` to reproduce a run. No libopenmpt is needed.
+//! Set `MPT_ROBUST_CASES` for more mutations per file and
+//! `MPT_ROBUST_SEED` to reproduce a run. No libopenmpt is needed.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Write;
@@ -88,14 +88,14 @@ fn report_refusal(size: usize) {
     push_number(&mut push, CURRENT_FILE.load(Ordering::Relaxed));
     push(b", mutation ");
     push_number(&mut push, CURRENT_CASE.load(Ordering::Relaxed));
-    push(b" (OPENMODPLUG_ROBUST_LIST=1 prints the file numbers)\n");
+    push(b" (MPT_ROBUST_LIST=1 prints the file numbers)\n");
     let _ = std::io::stderr().write_all(&buf[..len]);
 }
 
 #[test]
 fn corrupted_modules_neither_panic_nor_exhaust_memory() {
-    let cases = env_number("OPENMODPLUG_ROBUST_CASES", DEFAULT_CASES as u64) as usize;
-    let mut seed = env_number("OPENMODPLUG_ROBUST_SEED", DEFAULT_SEED) | 1;
+    let cases = env_number("MPT_ROBUST_CASES", DEFAULT_CASES as u64) as usize;
+    let mut seed = env_number("MPT_ROBUST_SEED", DEFAULT_SEED) | 1;
     let files = corpus();
     assert!(!files.is_empty(), "test corpus not found");
 
@@ -105,7 +105,7 @@ fn corrupted_modules_neither_panic_nor_exhaust_memory() {
 
     let mut failures = Vec::new();
     let mut parsed = 0usize;
-    if std::env::var_os("OPENMODPLUG_ROBUST_LIST").is_some() {
+    if std::env::var_os("MPT_ROBUST_LIST").is_some() {
         for (index, path) in files.iter().enumerate() {
             let _ = writeln!(std::io::stderr(), "#{index} {}", path.display());
         }
@@ -119,11 +119,10 @@ fn corrupted_modules_neither_panic_nor_exhaust_memory() {
             let baseline = LIVE.load(Ordering::Relaxed);
             PEAK.store(baseline, Ordering::Relaxed);
             let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-                let Ok(module) = openmodplug_formats::parse_module(&data) else {
+                let Ok(module) = mpt::formats::parse_module(&data) else {
                     return false;
                 };
-                let mut player =
-                    openmodplug::Player::new(module, openmodplug::RenderConfig::default());
+                let mut player = mpt::Player::new(module, mpt::RenderConfig::default());
                 let mut buffer = vec![0.0f32; 1024 * 2];
                 for _ in 0..RENDER_BLOCKS {
                     player.render(&mut buffer);

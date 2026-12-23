@@ -1,20 +1,20 @@
 # Changelog
 
-All notable changes to the openmodplug crates are recorded here. The format
+All notable changes to the `mpt` crate are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
-crates follow [Semantic Versioning](https://semver.org/); while at 0.x, a
+crate follows [Semantic Versioning](https://semver.org/); while at 0.x, a
 minor version bump may break the API.
 
 ## [Unreleased]
 
 ### Added
 
-- First release of `openmodplug-core`, `openmodplug-dsp`,
-  `openmodplug-formats` and `openmodplug`: MOD, S3M, XM, IT and MPTM
-  parsing and playback, tested against libopenmpt 0.6.9. Licensed under
-  MIT OR Apache-2.0.
-- `render_wav`, `pipe` and `info` examples, and a live player using cpal in
-  `examples/cpal-player`.
+- First release of `mpt`: MOD, S3M, XM, IT and MPTM parsing (`mpt::formats`,
+  into the `mpt::module` AST) and playback (`mpt::Player`), tested against
+  libopenmpt 0.6.9. Licensed under MIT OR Apache-2.0.
+- `mpt-play`, a command-line player in `examples/mpt-play`: live playback
+  with cpal, `--wav` export, `--info` and `--interp`.
+- `render_wav`, `pipe` and `info` library examples.
 - `FormatError` implements `Display` and `core::error::Error`.
 
 ### Fixed

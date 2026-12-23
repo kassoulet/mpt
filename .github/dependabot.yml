@@ -5,7 +5,7 @@ updates:
     schedule:
       interval: weekly
   - package-ecosystem: cargo
-    directory: /examples/cpal-player
+    directory: /examples/mpt-play
     schedule:
       interval: weekly
   - package-ecosystem: github-actions

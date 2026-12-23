@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["openmodplug-core", "openmodplug-dsp", "openmodplug", "openmodplug-formats", "xtask"]
+members = ["mpt", "xtask"]
 # Built separately: cpal needs system audio headers the library does not.
-exclude = ["examples/cpal-player"]
+exclude = ["examples/mpt-play"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,11 +13,6 @@ authors = ["Gautier Portet"]
 repository = "https://github.com/kassoulet/openmodplug"
 keywords = ["tracker", "mod", "xm", "audio", "music"]
 
-# Sibling crates carry both a path (for the workspace) and a version (for
-# crates.io). Bump the version here together with `workspace.package`.
 [workspace.dependencies]
-openmodplug-core = { path = "openmodplug-core", version = "0.1.0" }
-openmodplug-dsp = { path = "openmodplug-dsp", version = "0.1.0" }
-openmodplug-formats = { path = "openmodplug-formats", version = "0.1.0" }
-openmodplug = { path = "openmodplug", version = "0.1.0" }
+mpt = { path = "mpt" }
 libm = "0.2"

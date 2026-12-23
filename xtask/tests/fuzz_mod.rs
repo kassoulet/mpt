@@ -2,8 +2,8 @@
 //!
 //! Each case generates a deterministic, valid 31-sample `M.K.` MOD from a
 //! seed, renders it with both players, and checks the same parity rules as
-//! the corpus test. Set `OPENMODPLUG_FUZZ_CASES` for a longer run and
-//! `OPENMODPLUG_FUZZ_SEED` to reproduce a failing case.
+//! the corpus test. Set `MPT_FUZZ_CASES` for a longer run and
+//! `MPT_FUZZ_SEED` to reproduce a failing case.
 
 use std::path::PathBuf;
 
@@ -24,8 +24,8 @@ fn generated_mod_files_match_libopenmpt() {
         );
         return;
     }
-    let cases = env_number("OPENMODPLUG_FUZZ_CASES", DEFAULT_CASES);
-    let base_seed = env_number("OPENMODPLUG_FUZZ_SEED", DEFAULT_SEED);
+    let cases = env_number("MPT_FUZZ_CASES", DEFAULT_CASES);
+    let base_seed = env_number("MPT_FUZZ_SEED", DEFAULT_SEED);
     let version = xtask::reference_version().unwrap_or("unknown");
     eprintln!(
         "MOD fuzz: {cases} cases against libopenmpt {version} (recorded {})",
@@ -38,10 +38,7 @@ fn generated_mod_files_match_libopenmpt() {
     for case in 0..cases {
         let seed = base_seed.wrapping_add((case as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let module = generate_mod(seed);
-        let path: PathBuf = dir.join(format!(
-            "openmodplug-fuzz-{}-{seed:016x}.mod",
-            std::process::id()
-        ));
+        let path: PathBuf = dir.join(format!("mpt-fuzz-{}-{seed:016x}.mod", std::process::id()));
         std::fs::write(&path, &module).expect("write generated MOD");
         match xtask::compare(&path, false) {
             Ok(report) if report.passed() => {
@@ -114,7 +111,7 @@ fn generate_mod(seed: u64) -> Vec<u8> {
     let sample_count = if rng.range(4) == 0 { 1 } else { 2 };
     let mut module = vec![0u8; 1084];
 
-    let title = b"openmodplug fuzz MOD";
+    let title = b"mpt fuzz MOD";
     module[..title.len()].copy_from_slice(title);
     module[950] = pattern_count as u8;
     module[951] = 0x7f;

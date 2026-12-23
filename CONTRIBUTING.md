@@ -17,7 +17,7 @@ cut-down module that still shows the problem is ideal.
 
 ## Setting up
 
-The library crates build on stable Rust (see `rust-version` in
+The library builds on stable Rust (see `rust-version` in
 `Cargo.toml`). The parity tests also need libopenmpt 0.6.9 and
 `pkg-config`; without them those tests are skipped and the rest still run.
 
@@ -40,7 +40,7 @@ cargo run --release -p xtask
 
 - Keep the parity corpus passing. If a change improves one module and
   breaks another, say so in the pull request.
-- The library crates are `no_std` and `#![forbid(unsafe_code)]`; keep them
+- The library is `no_std` and `#![forbid(unsafe_code)]`; keep it
   that way.
 - Public items need doc comments (`missing_docs` is on).
 - Parsers handle untrusted input: return a `FormatError` instead of

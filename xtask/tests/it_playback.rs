@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use openmodplug::core_types::{
+use mpt::module::{
     DuplicateCheckAction, DuplicateCheckType, Module, ModuleFormat, NewNoteAction, SampleData,
 };
 
@@ -13,16 +13,16 @@ fn load(name: &str) -> Module {
         .join("../testdata/modules")
         .join(name);
     let data = std::fs::read(path).unwrap();
-    openmodplug_formats::parse_module(&data).unwrap()
+    mpt::formats::parse_module(&data).unwrap()
 }
 
 fn render(module: Module) -> Vec<f32> {
-    let mut config = openmodplug::RenderConfig::default();
+    let mut config = mpt::RenderConfig::default();
     config.sample_rate = 48_000.0;
-    config.interpolation = openmodplug::InterpolationMode::Linear;
+    config.interpolation = mpt::InterpolationMode::Linear;
     config.ramp_frames = 0;
     config.stereo_separation = Some(128);
-    let mut player = openmodplug::Player::new(module, config);
+    let mut player = mpt::Player::new(module, config);
     let mut out = Vec::new();
     let mut buf = vec![0.0f32; 4096 * 2];
     let limit = 48_000 * 2 * 30;

@@ -7,9 +7,9 @@ fn trace() {
         return;
     };
     let data = fs::read(path).unwrap();
-    let module = openmodplug_formats::parse_module(&data).unwrap();
+    let module = mpt::formats::parse_module(&data).unwrap();
     if let Ok(dump) = std::env::var("TRACE_DUMP") {
-        let mut player = openmodplug::Player::new(module, linear_config());
+        let mut player = mpt::Player::new(module, linear_config());
         let mut out = Vec::new();
         let mut buf = vec![0.0f32; 4096 * 2];
         while !player.is_finished() {
@@ -34,7 +34,7 @@ fn trace() {
             for row in 0..pat.rows {
                 for ch in 0..pat.channels {
                     let cell = pat.cell(row, ch).unwrap();
-                    if *cell != openmodplug::core_types::Cell::default() {
+                    if *cell != mpt::module::Cell::default() {
                         eprintln!(" pat {pi} row {row} ch {ch}: {cell:?}");
                     }
                 }
@@ -55,7 +55,7 @@ fn trace() {
     if std::env::var("TRACE_ROWS").is_err() {
         return;
     }
-    let mut player = openmodplug::Player::new(module, linear_config());
+    let mut player = mpt::Player::new(module, linear_config());
     let mut buf = vec![0.0f32; 512];
     let mut frames = 0u64;
     let mut current = (usize::MAX, u16::MAX);
@@ -91,10 +91,10 @@ fn trace() {
     eprintln!("finished={}", player.is_finished());
 }
 
-fn linear_config() -> openmodplug::RenderConfig {
-    let mut config = openmodplug::RenderConfig::default();
+fn linear_config() -> mpt::RenderConfig {
+    let mut config = mpt::RenderConfig::default();
     config.sample_rate = 48000.0;
-    config.interpolation = openmodplug::InterpolationMode::Linear;
+    config.interpolation = mpt::InterpolationMode::Linear;
     config.ramp_frames = 0;
     config.stereo_separation = Some(128);
     config

@@ -1,20 +1,20 @@
-# openmodplug
+# mpt
 
-A tracker music player engine in pure Rust: `#![forbid(unsafe_code)]`,
-`no_std`-compatible library crates, a tick-accurate sequencer and a
-windowed-sinc resampler.
+A tracker module decoder in pure Rust: a `#![forbid(unsafe_code)]`,
+`no_std`-compatible library that turns MOD, S3M, XM, IT and MPTM files into
+PCM audio with a tick-accurate sequencer and a windowed-sinc resampler, and
+`mpt-play`, a command-line player built on it.
 
 ```
-openmodplug-core      module AST (patterns, samples, effects, orders)
-openmodplug-formats   parsers for ProTracker MOD, S3M, XM and Impulse Tracker IT
-openmodplug-dsp       interpolation kernels and click-free ramps
-openmodplug           mixer, voices, Player (the facade)
-xtask                 differential tests against libopenmpt
+mpt                  the decoder library: module AST (mpt::module),
+                     MOD/S3M/XM/IT/MPTM parsers (mpt::formats) and the Player
+examples/mpt-play    command-line player (live playback, WAV export, info)
+xtask                differential tests against libopenmpt
 ```
 
 ```rust
-let module = openmodplug_formats::parse_module(&std::fs::read("song.it")?)?;
-let mut player = openmodplug::Player::new(module, openmodplug::RenderConfig::default());
+let module = mpt::parse_module(&std::fs::read("song.it")?)?;
+let mut player = mpt::Player::new(module, mpt::RenderConfig::default());
 let mut buffer = vec![0.0f32; 4096 * 2];
 while !player.is_finished() {
     player.render(&mut buffer); // interleaved stereo
@@ -86,27 +86,37 @@ Requires `libopenmpt-dev` version 0.6.9 (Debian package `0.6.9-1`) and
 suite still runs.
 
 The deterministic MOD fuzz test (`xtask/tests/fuzz_mod.rs`) checks 24 generated
-files by default. Use `OPENMODPLUG_FUZZ_CASES` and `OPENMODPLUG_FUZZ_SEED` for
+files by default. Use `MPT_FUZZ_CASES` and `MPT_FUZZ_SEED` for
 longer runs or to reproduce a failing seed.
 
-## Examples
+## Command-line player
+
+`examples/mpt-play` plays a module on the default audio device with
+[cpal](https://crates.io/crates/cpal), writes it to a WAV file, or lists its
+contents. It is a separate crate because cpal needs the ALSA headers
+(`libasound2-dev`) on Linux:
 
 ```
-cargo run --release -p openmodplug --example render_wav -- song.xm song.wav
-cargo run --release -p openmodplug --example pipe -- song.xm | aplay -f FLOAT_LE -c 2 -r 48000
-cargo run -p openmodplug --example info -- song.xm
+cd examples/mpt-play
+cargo run --release -- ../../testdata/modules/TDZ3.MOD
+cargo run --release -- --wav out.wav ../../testdata/modules/TDZ3.MOD
+cargo run --release -- --info ../../testdata/modules/TDZ3.MOD
+cargo run --release -- --help
+```
+
+## Library examples
+
+The library itself has three small examples with no extra dependencies:
+
+```
+cargo run --release -p mpt --example render_wav -- song.xm song.wav
+cargo run --release -p mpt --example pipe -- song.xm | aplay -f FLOAT_LE -c 2 -r 48000
+cargo run -p mpt --example info -- song.xm
 ```
 
 `render_wav` writes a 16-bit WAV file, `pipe` streams raw `f32` PCM to any
 player that reads stdin (`aplay`, `pw-play`, `ffplay`), and `info` lists a
-module's contents. `examples/cpal-player` plays a module live on the
-default audio device with [cpal](https://crates.io/crates/cpal); it is a
-separate crate because cpal needs the ALSA headers (`libasound2-dev`) on
-Linux:
-
-```
-cd examples/cpal-player && cargo run --release -- ../../testdata/modules/TDZ3.MOD
-```
+module's contents.
 
 ## Development
 
@@ -170,10 +180,10 @@ instruments.
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option. Parts are derived from OpenMPT / libopenmpt under the BSD-3-Clause
-licence; see [NOTICE](NOTICE). openmodplug is not affiliated with ModPlug,
+licence; see [NOTICE](NOTICE). mpt is not affiliated with ModPlug,
 OpenMPT or libmodplug.
 
-The test modules are not part of the crates and keep their own licences;
+The test modules are not part of the crate and keep their own licences;
 see `testdata/README.md` and the `MANIFEST.md` files.
 
 Unless you explicitly state otherwise, any contribution intentionally
