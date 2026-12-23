@@ -1082,7 +1082,7 @@ pub fn parse_xm(data: &[u8]) -> Result<Module, FormatError> {
             header_full[231],
             header_full[232],
         );
-        instrument.autovibrato = crate::module::AutoVibrato {
+        instrument.auto_vibrato = crate::module::AutoVibrato {
             waveform: header_full[235],
             sweep: header_full[236],
             depth: header_full[237],

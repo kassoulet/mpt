@@ -154,7 +154,7 @@ auto-vibrato, IT global volume and global volume slides, IT MIDI filter
 macros, S3M AdLib instruments through an OPL3 emulator ported from
 libopenmpt, song-loop detection (a repeat visit to the start row is not a
 loop), format quirks for ProTracker, ST3, FT2 and old ModPlug files, and
-instrument/sample mute control (`Player::set_instrument_mute_status`).
+instrument/sample mute control (`Player::set_instrument_muted`).
 Resampling supports nearest, linear, cubic and 8-tap windowed-sinc modes
 with click-free ramps.
 

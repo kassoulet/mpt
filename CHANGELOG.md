@@ -7,6 +7,20 @@ minor version bump may break the API.
 
 ## [Unreleased]
 
+### Changed
+
+- Breaking: `Player::set_instrument_mute_status` and
+  `Player::get_instrument_mute_status` are renamed to
+  `Player::set_instrument_muted` and `Player::is_instrument_muted`,
+  following Rust naming conventions.
+- Breaking: `Instrument::autovibrato` is renamed to `auto_vibrato`, like
+  `Sample::auto_vibrato`.
+- Breaking: `Module`, `Instrument`, `Sample`, `PlaybackQuirks`,
+  `ModuleFormat` and `Position` are `#[non_exhaustive]`, so new fields,
+  quirk flags and formats can be added without a breaking release. Build
+  them from `Default::default()` and set the fields instead of using struct
+  literals, and add a wildcard arm when matching on `ModuleFormat`.
+
 ## [0.1.1] - 2026-12-23
 
 ### Added

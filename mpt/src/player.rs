@@ -567,6 +567,7 @@ impl Default for RenderConfig {
 
 /// Current playback position, as returned by [`Player::position`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Position {
     /// Index into the module's order list.
     pub order: usize,
@@ -1497,19 +1498,20 @@ impl Player {
     /// is triggered or retriggered; a note that is already playing keeps
     /// playing until then. Returns `false` and changes nothing when
     /// `instrument` is out of range.
-    pub fn set_instrument_mute_status(&mut self, instrument: usize, mute: bool) -> bool {
+    pub fn set_instrument_muted(&mut self, instrument: usize, muted: bool) -> bool {
         match self.muted.get_mut(instrument) {
             Some(slot) => {
-                *slot = mute;
+                *slot = muted;
                 true
             }
             None => false,
         }
     }
 
-    /// Returns the mute status set by [`Player::set_instrument_mute_status`],
-    /// or `None` if `instrument` is out of range.
-    pub fn get_instrument_mute_status(&self, instrument: usize) -> Option<bool> {
+    /// Returns whether an instrument or sample is muted (see
+    /// [`Player::set_instrument_muted`]), or `None` if `instrument` is out of
+    /// range.
+    pub fn is_instrument_muted(&self, instrument: usize) -> Option<bool> {
         self.muted.get(instrument).copied()
     }
 
@@ -3511,7 +3513,7 @@ impl Player {
         let vib = self.channels[ch]
             .xm_instrument
             .and_then(|i| self.module.instruments.get(i))
-            .map(|ins| ins.autovibrato)
+            .map(|ins| ins.auto_vibrato)
             .unwrap_or_default();
         if vib.depth == 0 {
             return period;
@@ -8383,16 +8385,16 @@ mod tests {
 
     fn assert_mute_roundtrip(module: Module) {
         let mut player = Player::new(module, config(InterpolationMode::Linear));
-        assert_eq!(player.get_instrument_mute_status(0), Some(false));
-        assert!(!player.set_instrument_mute_status(99, true));
-        assert_eq!(player.get_instrument_mute_status(99), None);
-        assert!(player.set_instrument_mute_status(0, true));
-        assert_eq!(player.get_instrument_mute_status(0), Some(true));
+        assert_eq!(player.is_instrument_muted(0), Some(false));
+        assert!(!player.set_instrument_muted(99, true));
+        assert_eq!(player.is_instrument_muted(99), None);
+        assert!(player.set_instrument_muted(0, true));
+        assert_eq!(player.is_instrument_muted(0), Some(true));
 
         let muted = render_frames(&mut player, 960 * 6);
         assert!(muted.iter().all(|s| *s == 0.0));
 
-        assert!(player.set_instrument_mute_status(0, false));
+        assert!(player.set_instrument_muted(0, false));
         let unmuted = render_frames(&mut player, 960 * 6 + 128);
         assert!(unmuted.iter().any(|s| s.abs() > 0.1));
     }
@@ -8403,7 +8405,7 @@ mod tests {
         let mut player = Player::new(module, config(InterpolationMode::Linear));
         let before = render_frames(&mut player, 200);
         assert!(before.iter().any(|s| s.abs() > 0.1));
-        assert!(player.set_instrument_mute_status(0, true));
+        assert!(player.set_instrument_muted(0, true));
         let after = render_frames(&mut player, 200);
         assert!(after.iter().any(|s| s.abs() > 0.1));
     }
@@ -8423,7 +8425,7 @@ mod tests {
         let mut module = looped_test_module(2, &cells);
         module.samples.push(module.samples[0].clone());
         let mut player = Player::new(module, config(InterpolationMode::Linear));
-        assert!(player.set_instrument_mute_status(0, true));
+        assert!(player.set_instrument_muted(0, true));
         let muted = render_frames(&mut player, 960 * 6);
         assert!(muted.iter().all(|s| *s == 0.0));
         let audible = render_frames(&mut player, 960 * 6 + 128);
@@ -8434,7 +8436,7 @@ mod tests {
         module.samples.push(module.samples[0].clone());
         add_instruments(&mut module, 2);
         let mut player = Player::new(module, config(InterpolationMode::Linear));
-        assert!(player.set_instrument_mute_status(0, true));
+        assert!(player.set_instrument_muted(0, true));
         let muted = render_frames(&mut player, 960 * 6);
         assert!(muted.iter().all(|s| *s == 0.0));
         let audible = render_frames(&mut player, 960 * 6 + 128);
@@ -8450,7 +8452,7 @@ mod tests {
         let mut player = Player::new(module, config(InterpolationMode::Linear));
         let row0 = render_frames(&mut player, 960 * 6);
         assert!(row0.iter().any(|s| s.abs() > 0.1));
-        assert!(player.set_instrument_mute_status(0, true));
+        assert!(player.set_instrument_muted(0, true));
         let row1 = render_frames(&mut player, 960 * 6);
         assert!(row1.iter().all(|s| *s == 0.0));
     }
@@ -8463,7 +8465,7 @@ mod tests {
         let mut player = Player::new(module, config(InterpolationMode::Linear));
         let row0 = render_frames(&mut player, 960 * 6);
         assert!(row0.iter().any(|s| s.abs() > 0.1));
-        assert!(player.set_instrument_mute_status(0, true));
+        assert!(player.set_instrument_muted(0, true));
         let row1 = render_frames(&mut player, 960 * 6);
         assert!(row1[960 * 5..].iter().all(|s| *s == 0.0));
     }
@@ -8482,7 +8484,7 @@ mod tests {
         let mut player = Player::new(module, config(InterpolationMode::Linear));
         let tick0 = render_frames(&mut player, 960);
         assert!(tick0.iter().any(|s| s.abs() > 0.1));
-        assert!(player.set_instrument_mute_status(0, true));
+        assert!(player.set_instrument_muted(0, true));
         let rest = render_frames(&mut player, 960 * 5);
         assert!(rest[960 * 4..].iter().all(|s| *s == 0.0));
     }
@@ -8494,7 +8496,7 @@ mod tests {
         let mut player = Player::new(module, config(InterpolationMode::Linear));
         let row0 = render_frames(&mut player, 960 * 6);
         assert!(row0.iter().any(|s| s.abs() > 0.1));
-        assert!(player.set_instrument_mute_status(0, true));
+        assert!(player.set_instrument_muted(0, true));
         let row1 = render_frames(&mut player, 960 * 6);
         assert!(row1[960 * 5..].iter().all(|s| *s == 0.0));
     }

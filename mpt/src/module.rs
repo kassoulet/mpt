@@ -8,7 +8,24 @@
 use alloc::{string::String, vec::Vec};
 
 /// Top-level representation of a parsed or constructed tracker module.
+///
+/// New fields may be added in minor releases, so outside this crate a
+/// module is built from [`Module::default`] and then filled in:
+///
+/// ```
+/// use mpt::module::{Module, Pattern, OrderEntry};
+///
+/// let mut module = Module::default();
+/// module.title = "untitled".into();
+/// module.patterns.push(Pattern::new(64, 4));
+/// module.orders.push(OrderEntry::Pattern(0));
+/// let player = mpt::Player::new(module, mpt::RenderConfig::default());
+/// # let _ = player;
+/// ```
+///
+/// [`Instrument`] and [`Sample`] work the same way.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Module {
     /// Song title.
     pub title: String,
@@ -72,6 +89,7 @@ impl Default for Module {
 
 /// Tracker file format a [`Module`] was loaded from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ModuleFormat {
     /// ProTracker-style MOD.
     Mod,
@@ -88,6 +106,7 @@ pub enum ModuleFormat {
 /// Parsers set these from the file header and tracker version, mostly
 /// mirroring libopenmpt's playback-behaviour flags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PlaybackQuirks {
     /// kFT2PatternLoopWithJumps: FT2's pattern-loop behaviour when combined
     /// with position jumps or pattern breaks (XM).
@@ -312,6 +331,7 @@ pub enum InstrumentFilterMode {
 
 /// An XM / IT instrument: sample mapping, envelopes and NNA settings.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Instrument {
     /// Instrument name.
     pub name: String,
@@ -350,7 +370,7 @@ pub struct Instrument {
     /// Pitch envelope (or filter envelope when [`Envelope::is_filter`] is set).
     pub pitch_envelope: Envelope,
     /// Instrument auto-vibrato settings.
-    pub autovibrato: AutoVibrato,
+    pub auto_vibrato: AutoVibrato,
 }
 
 impl Default for Instrument {
@@ -374,7 +394,7 @@ impl Default for Instrument {
             volume_envelope: Envelope::default(),
             panning_envelope: Envelope::default(),
             pitch_envelope: Envelope::default(),
-            autovibrato: AutoVibrato::default(),
+            auto_vibrato: AutoVibrato::default(),
         }
     }
 }
@@ -484,6 +504,7 @@ pub struct AutoVibrato {
 
 /// A sample: PCM data plus its playback defaults and loops.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Sample {
     /// Sample name.
     pub name: String,
