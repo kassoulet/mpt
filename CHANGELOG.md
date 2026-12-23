@@ -13,6 +13,11 @@ minor version bump may break the API.
   and `Player::get_instrument_mute_status`. Like libopenmpt, the 0-based
   index selects instruments in instrument mode and samples otherwise, and
   the mute applies to the next note trigger or retrigger.
+
+## [0.1.0] - 2026-12-23
+
+### Added
+
 - First release of `mpt`: MOD, S3M, XM, IT and MPTM parsing (`mpt::formats`,
   into the `mpt::module` AST) and playback (`mpt::Player`), tested against
   libopenmpt 0.6.9. Licensed under MIT OR Apache-2.0.
@@ -27,3 +32,6 @@ minor version bump may break the API.
   gigabytes: sample lengths and total pattern size are bounded by the input.
 - Envelope loop and sustain points beyond the last node no longer panic the
   player.
+
+[Unreleased]: https://github.com/kassoulet/mpt/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/kassoulet/mpt/releases/tag/v0.1.0

@@ -7,7 +7,7 @@ memory than its size justifies is a security bug.
 ## Reporting
 
 Please report vulnerabilities privately through GitHub's
-[security advisory form](https://github.com/kassoulet/openmodplug/security/advisories/new)
+[security advisory form](https://github.com/kassoulet/mpt/security/advisories/new)
 rather than in a public issue. Include the module file, or a way to build
 it, and the crate versions. You should get an answer within a week.
 

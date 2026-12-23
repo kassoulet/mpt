@@ -40,7 +40,7 @@ cargo run -p mpt --example info -- song.xm
 The repository also has `mpt-play`, a command-line player using cpal, in
 `examples/mpt-play`.
 
-See the [repository](https://github.com/kassoulet/openmodplug) for the
+See the [repository](https://github.com/kassoulet/mpt) for the
 libopenmpt parity report and what is not implemented yet.
 
 mpt is not affiliated with ModPlug, OpenMPT or libmodplug.

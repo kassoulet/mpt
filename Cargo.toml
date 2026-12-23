@@ -10,7 +10,7 @@ edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 authors = ["Gautier Portet"]
-repository = "https://github.com/kassoulet/openmodplug"
+repository = "https://github.com/kassoulet/mpt"
 keywords = ["tracker", "mod", "xm", "audio", "music"]
 
 [workspace.dependencies]
