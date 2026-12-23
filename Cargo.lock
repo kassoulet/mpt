@@ -10,7 +10,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "mpt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libm",
 ]
@@ -23,7 +23,7 @@ checksum = "5698f600b1e6ade6b0122e8de6f94c30cb2d15cd74df2e0e34ebaeca3c6ba7f7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mpt",
  "opus-pure",

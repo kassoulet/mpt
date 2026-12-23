@@ -7,6 +7,8 @@ minor version bump may break the API.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-23
+
 ### Added
 
 - Instrument and sample mute control: `Player::set_instrument_mute_status`
@@ -33,5 +35,6 @@ minor version bump may break the API.
 - Envelope loop and sustain points beyond the last node no longer panic the
   player.
 
-[Unreleased]: https://github.com/kassoulet/mpt/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/kassoulet/mpt/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/kassoulet/mpt/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kassoulet/mpt/releases/tag/v0.1.0
